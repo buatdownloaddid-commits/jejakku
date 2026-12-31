@@ -4,9 +4,76 @@
    the DOM or the map, so previewing, scrubbing and exporting are identical. */
 import { clamp, easeInOut, easeOutCubic, lerp } from './util.js';
 import { ASPECTS } from './model.js';
-import { buildTrail, fitCoords, haversine, mercY, sampleTable, shortestDelta, slerpLL, trailPoint } from './geo.js';
+import { buildTrail, fitCoords, fromMerc, haversine, mercY, sampleTable, shortestDelta, trailPoint } from './geo.js';
 
 const RAD = Math.PI / 180;
+export const RECAP_CAM_LIMITS = { maxZoomPerSec: 0.08, maxPanFracPerSec: 0.015, maxPitch: 0, maxBearingPerSec: 0 };
+export const CINEMATIC_CAM_LIMITS = { maxZoomPerSec: 0.25, maxPanFracPerSec: 0.06, maxPitch: 25, maxBearingPerSec: 22 };
+const CAM_DT = 1 / 30; // 30 Hz deterministic camera simulation step
+
+function camWorldPx(zoom) {
+  return 512 * Math.pow(2, zoom);
+}
+
+function stepCamera(curr, target, dt, w, limits, tau = {}) {
+  const kZ = 1 - Math.exp(-dt / (tau.zoom ?? 1.8));
+  const kC = 1 - Math.exp(-dt / (tau.center ?? 1.6));
+  const kA = 1 - Math.exp(-dt / (tau.angle ?? 1.8));
+
+  const rawDz = (target.zoom - curr.zoom) * kZ;
+  const maxDz = limits.maxZoomPerSec * dt;
+  const zoom = curr.zoom + clamp(rawDz, -maxDz, maxDz);
+
+  const world = camWorldPx(curr.zoom);
+  const dx = shortestDelta(curr.center[0], target.center[0]) / 360 * world;
+  const dy = (mercY(target.center[1]) - mercY(curr.center[1])) * world;
+  let stepX = dx * kC;
+  let stepY = dy * kC;
+  const dist = Math.hypot(stepX, stepY);
+  const maxPx = limits.maxPanFracPerSec * w * dt;
+  if (dist > maxPx && dist > 1e-9) {
+    const scale = maxPx / dist;
+    stepX *= scale;
+    stepY *= scale;
+  }
+  const newLng = curr.center[0] + (stepX / world) * 360;
+  const newLat = fromMerc(0, clamp(mercY(curr.center[1]) + stepY / world, 0.001, 0.999))[1];
+
+  const maxPitch = limits.maxPitch ?? 25;
+  const pitch = maxPitch === 0 ? 0 : clamp(lerp(curr.pitch, clamp(target.pitch, 0, maxPitch), kA), 0, maxPitch);
+  const maxDb = (limits.maxBearingPerSec ?? 22) * dt;
+  const bearing = maxDb === 0 ? 0 : curr.bearing + clamp(shortestDelta(curr.bearing, target.bearing) * kA, -maxDb, maxDb);
+  const elevation = lerp(curr.elevation || 0, target.elevation || 0, kA);
+
+  return { center: [newLng, newLat], zoom, pitch, bearing, elevation };
+}
+
+function sampleCamTrack(track, dt, ms) {
+  if (!track.length) return { center: [0, 0], zoom: 2, pitch: 0, bearing: 0, elevation: 0 };
+  const idx = clamp(ms / (dt * 1000), 0, track.length - 1);
+  const i0 = Math.floor(idx), i1 = Math.min(track.length - 1, i0 + 1), f = idx - i0;
+  const a = track[i0], b = track[i1];
+  if (i0 === i1 || f < 1e-6) return a;
+  return {
+    center: [a.center[0] + shortestDelta(a.center[0], b.center[0]) * f, lerp(a.center[1], b.center[1], f)],
+    zoom: lerp(a.zoom, b.zoom, f),
+    pitch: lerp(a.pitch, b.pitch, f),
+    bearing: a.bearing + shortestDelta(a.bearing, b.bearing) * f,
+    elevation: lerp(a.elevation || 0, b.elevation || 0, f),
+  };
+}
+
+function bboxAdd(box, pt) {
+  if (!pt) return;
+  if (pt[0] < box.minX) box.minX = pt[0];
+  if (pt[0] > box.maxX) box.maxX = pt[0];
+  if (pt[1] < box.minY) box.minY = pt[1];
+  if (pt[1] > box.maxY) box.maxY = pt[1];
+}
+
+function bboxCorners(box) {
+  return [[box.minX, box.minY], [box.maxX, box.maxY]];
+}
 export const RECAP_MONTH_COLORS = [
   '#FF5C8A', // Jan
   '#4ADE80', // Feb
@@ -104,13 +171,12 @@ function buildMonthlyBuckets(stops, legs, fallbackLabel = 'Perjalanan') {
 function buildRecapTimeline({ stops, legs, settings, visited = [] }) {
   const [w, h] = ASPECTS[settings.aspect];
   const trail = buildTrail(legs);
-  const pad = { l: w * 0.12, r: w * 0.12, t: h * 0.12, b: h * 0.12 };
-  const all = fitCoords(trail.coords, w, h, pad);
-  const endZoom = clamp(all.zoom, 0.8, 11.5);
-  const startZoom = endZoom + Math.log2(1.12);
-  const overview = { center: all.center, zoom: endZoom, pitch: 0, bearing: 0, elevation: 0 };
-  const opening = { ...overview, zoom: startZoom };
-  const closing = { ...overview, zoom: endZoom };
+  const padClose = { l: w * 0.10, r: w * 0.10, t: h * 0.10, b: h * 0.10 };
+  const padActive = { l: w * 0.15, r: w * 0.15, t: h * 0.15, b: h * 0.15 };
+  const all = fitCoords(trail.coords, w, h, padClose);
+  const closingZoom = clamp(all.zoom, 0.8, 11.2);
+  const overview = { center: all.center, zoom: closingZoom, pitch: 0, bearing: 0, elevation: 0 };
+  const closing = { ...overview };
 
   // Resolve calendar month (0..11) and year per stop
   const parsed = stops.map(s => parseStopMonth(s));
@@ -266,6 +332,81 @@ function buildRecapTimeline({ stops, legs, settings, visited = [] }) {
     .filter(m => m.km > 0)
     .map(m => ({ key: `${detectedYear || 'y'}-${String(m.month).padStart(2, '0')}`, year: detectedYear, month: m.month, label: m.label, km: m.km, legCount: m.tripCount }));
 
+  // Build deterministic cumulative-bbox camera track:
+  // - Follows cumulative bounds from Jan up to current active month + 15% margin
+  // - Center tracks the cumulative bbox midpoint (NOT the motorcycle icon)
+  // - Closing frame is full-year network + 10% margin
+  // - Hard speed caps: max 0.08 zoom levels/s, max 1.5% screen width/s, exponential damping
+  const maxReachableDz = RECAP_CAM_LIMITS.maxZoomPerSec * (totalMs * 0.8 / 1000);
+  const maxStartZoom = clamp(closingZoom + Math.max(0.35, maxReachableDz), 0.8, 10.6);
+
+  // Precompute cumulative bounding box after each completed month
+  const firstBox = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+  const firstMo = recapMonths[firstActive];
+  for (const l of firstMo.legs) for (const pt of l.coords) bboxAdd(firstBox, pt);
+  if (!Number.isFinite(firstBox.minX) && stops.length) bboxAdd(firstBox, [stops[0].lng, stops[0].lat]);
+  const firstFit = fitCoords(bboxCorners(firstBox), w, h, padActive);
+  const opening = {
+    center: firstFit.center,
+    zoom: clamp(firstFit.zoom, closingZoom, maxStartZoom),
+    pitch: 0,
+    bearing: 0,
+    elevation: 0,
+  };
+
+  // Precompute per-month full cumulative boxes for fast lookup
+  const monthCumBox = [];
+  const runBox = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+  for (let i = 0; i < 12; i++) {
+    for (const l of recapMonths[i].legs) for (const pt of l.coords) bboxAdd(runBox, pt);
+    monthCumBox.push(Number.isFinite(runBox.minX) ? { ...runBox } : null);
+  }
+
+  const targetAt = ms => {
+    if (ms >= activeMs) return closing;
+    let mIdx = 0;
+    for (let i = 0; i < 12; i++) {
+      if (ms < recapMonths[i].endMs) { mIdx = i; break; }
+      mIdx = i;
+    }
+    const box = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+    if (mIdx > 0 && monthCumBox[mIdx - 1]) Object.assign(box, monthCumBox[mIdx - 1]);
+    const m = recapMonths[mIdx];
+    const mSpan = Math.max(0.001, m.endMs - m.startMs);
+    const uMonth = clamp((ms - m.startMs) / mSpan, 0, 1);
+    if (m.km > 0) {
+      const targetDist = m.km * uMonth;
+      for (const l of m.legs) {
+        if (targetDist >= l.endDist) {
+          for (const pt of l.coords) bboxAdd(box, pt);
+        } else if (targetDist > l.startDist) {
+          const uLeg = clamp((targetDist - l.startDist) / Math.max(1e-6, l.km), 0, 1);
+          const sliced = sliceLegCoords(l, uLeg);
+          for (const pt of sliced.coords) bboxAdd(box, pt);
+        }
+      }
+    }
+    if (!Number.isFinite(box.minX)) return opening;
+    const f = fitCoords(bboxCorners(box), w, h, padActive);
+    return {
+      center: f.center,
+      zoom: clamp(f.zoom, closingZoom, maxStartZoom),
+      pitch: 0,
+      bearing: 0,
+      elevation: 0,
+    };
+  };
+
+  const stepCount = Math.max(2, Math.ceil(totalMs / (CAM_DT * 1000)) + 1);
+  const camTrack = [opening];
+  let currCam = opening;
+  for (let i = 1; i < stepCount; i++) {
+    const ms = Math.min(totalMs, i * CAM_DT * 1000);
+    const tgt = targetAt(ms);
+    currCam = stepCamera(currCam, tgt, CAM_DT, w, RECAP_CAM_LIMITS, { zoom: 2.2, center: 2.0, angle: 1.0 });
+    camTrack.push(currCam);
+  }
+
   return {
     total: totalMs,
     closingMs,
@@ -291,7 +432,9 @@ function buildRecapTimeline({ stops, legs, settings, visited = [] }) {
     videoStyle: 'recap',
     months: monthsSummary,
     recapMonths,
-    recapCam: { center: all.center, startZoom, endZoom },
+    recapCam: { center: all.center, startZoom: opening.zoom, endZoom: closing.zoom },
+    camTrack,
+    camDt: CAM_DT,
     recapYear: detectedYear,
     recapPeriod: periodLabel,
     recapFirstActive: firstActive,
@@ -327,14 +470,7 @@ function sliceLegCoords(leg, u) {
 
 function recapFrameAt(tl, ms) {
   const t = clamp(ms, 0, tl.total);
-  const camK = clamp(t / tl.total, 0, 1);
-  const cam = {
-    center: tl.recapCam.center,
-    zoom: lerp(tl.recapCam.startZoom, tl.recapCam.endZoom, camK),
-    pitch: 0,
-    bearing: 0,
-    elevation: 0,
-  };
+  const cam = sampleCamTrack(tl.camTrack, tl.camDt, t);
   const closingStart = tl.activeMs;
   const isClosing = t >= closingStart;
   const closingProgress = isClosing ? clamp((t - closingStart) / Math.max(1, tl.closingMs), 0, 1) : 0;
@@ -442,18 +578,7 @@ function recapFrameAt(tl, ms) {
   };
 }
 
-// Zooming and panning together: the centre advances with the scale, not the
-// clock, so a move reads as one push toward a fixed point and never whips
-// sideways once it is zoomed in.
-function lerpCam(a, b, t) {
-  const e = easeInOut(t), zoom = lerp(a.zoom, b.zoom, e), dz = b.zoom - a.zoom;
-  const k = Math.abs(dz) < 0.02 ? e : (1 - Math.pow(2, -dz * e)) / (1 - Math.pow(2, -dz));
-  return {
-    center: slerpLL(a.center, b.center, clamp(k, 0, 1)), zoom, pitch: lerp(a.pitch, b.pitch, e),
-    bearing: a.bearing + shortestDelta(a.bearing, b.bearing) * e, elevation: lerp(a.elevation || 0, b.elevation || 0, e),
-  };
-}
-// a camera move takes longer the more it zooms, turns and travels
+// Camera move duration helper: takes longer the more it zooms, turns and travels
 function moveMs(a, b, base, p, max = 2600) {
   const world = 512 * Math.pow(2, Math.min(a.zoom, b.zoom));
   const px = Math.hypot(shortestDelta(a.center[0], b.center[0]) / 360, mercY(a.center[1]) - mercY(b.center[1])) * world;
@@ -495,20 +620,21 @@ export function buildTimeline({ stops, legs, settings, visited = [], elev = [] }
   const opening = facing(0), closing = facing(1);
   const ground = (i, u) => lerp(elev[i] || 0, elev[i + 1] || 0, u);
 
-  // per-leg framing; `cam(u, wave)` is the camera at eased progress u
+  // per-leg framing; `cam(u, wave)` is the target camera at eased progress u
   const cruise = legs.map((leg, i) => {
     const { f0, f1, chase } = trail.legs[i], span = f1 - f0;
-    const base = clamp(fit(legCoords(trail, i), 11.2).zoom + 0.12, 1.2, 11.2);
+    const base = clamp(fit(legCoords(trail, i), 10.6).zoom + 0.08, 1.2, 10.6);
     const long = leg.km > 1500;
     if (camera === 'overview') return { cam: u => facing(f0 + span * u), stop: facing(f1) };
     if (camera === 'chase') {
-      const zoom = clamp(base + (long ? 1.2 : 1.75), 2.6, 13), pitch = (long ? 44 : 60) * (globe && zoom < 4.5 ? 0.6 : 1);
-      const cam = (u, wave) => ({ center: trailPoint(trail, f0 + span * Math.min(1, u + 0.03 * wave)), zoom: zoom - (long ? 0.5 : 0.25) * wave, pitch, bearing: sampleTable(chase, u), elevation: ground(i, u) });
-      return { cam, stop: { ...cam(1, 0), zoom: zoom + 0.25, pitch: pitch - 8 } };
+      const zoom = clamp(base + (long ? 0.9 : 1.25), 2.4, 12.2);
+      const pitch = Math.min(CINEMATIC_CAM_LIMITS.maxPitch, (long ? 22 : 25) * (globe && zoom < 4.5 ? 0.65 : 1));
+      const cam = (u, wave) => ({ center: trailPoint(trail, f0 + span * Math.min(1, u + 0.03 * wave)), zoom: zoom - (long ? 0.35 : 0.2) * wave, pitch, bearing: sampleTable(chase, u), elevation: ground(i, u) });
+      return { cam, stop: { ...cam(1, 0), zoom: zoom + 0.15, pitch: Math.max(0, pitch - 4) } };
     }
-    const tilt = camera === 'tilt', p0 = tilt ? 46 : 0, p1 = tilt ? 54 : 8;
-    const cam = (u, wave) => ({ center: trailPoint(trail, f0 + span * (u + 0.2 * wave)), zoom: base - 0.4 * wave, pitch: lerp(p0, p1, wave), bearing: 0, elevation: ground(i, u) });
-    return { cam, stop: { ...cam(1, 0), zoom: base + 0.55 } };
+    const tilt = camera === 'tilt', p0 = tilt ? 20 : 0, p1 = tilt ? 25 : 6;
+    const cam = (u, wave) => ({ center: trailPoint(trail, f0 + span * (u + 0.12 * wave)), zoom: base - 0.25 * wave, pitch: Math.min(CINEMATIC_CAM_LIMITS.maxPitch, lerp(p0, p1, wave)), bearing: 0, elevation: ground(i, u) });
+    return { cam, stop: { ...cam(1, 0), zoom: base + 0.25 } };
   });
 
   const segs = [], captions = [], places = [], reachedAt = [];
@@ -586,13 +712,72 @@ export function buildTimeline({ stops, legs, settings, visited = [], elev = [] }
     t = targetMs;
   }
 
+  // Build deterministic heavily-damped continuous camera track:
+  // - Follows a continuously smoothed route head (no abrupt per-leg reframing)
+  // - Heavy exponential damping so the camera floats instead of chasing
+  // - Hard caps: max 0.25 zoom levels/s, max 6% screen width/s, max 25 deg pitch
   const before = [0];
   legs.forEach(l => before.push(before[before.length - 1] + l.km));
   const { months, stopMonth, legMonth, monthKmBefore } = buildMonthlyBuckets(stops, legs, settings.title?.trim() || 'Perjalanan');
+
+  const routeHeadAt = ms => {
+    let reached = 0;
+    while (reached < reachedAt.length && ms >= reachedAt[reached]) reached++;
+    let reveal = reached > 1 ? trail.legs[reached - 2].f1 : 0;
+    const seg = segs.find(s => ms < s.end) || segs[segs.length - 1];
+    const lt = clamp((ms - seg.start) / Math.max(1e-3, seg.end - seg.start), 0, 1);
+    if (seg.type === 'travel') {
+      const { f0, f1 } = trail.legs[seg.leg];
+      reveal = f0 + (f1 - f0) * easeInOut(lt);
+    }
+    return { seg, lt, reveal, reached, head: trailPoint(trail, reveal) };
+  };
+
+  let smoothHead = trailPoint(trail, 0);
+  const stepCount = Math.max(2, Math.ceil(t / (CAM_DT * 1000)) + 1);
+  const camTrack = [{ ...opening, pitch: clamp(opening.pitch, 0, CINEMATIC_CAM_LIMITS.maxPitch) }];
+  let currCam = camTrack[0];
+  const kHead = 1 - Math.exp(-CAM_DT / 1.4);
+
+  for (let i = 1; i < stepCount; i++) {
+    const ms = Math.min(t, i * CAM_DT * 1000);
+    const { seg, lt, reveal, head } = routeHeadAt(ms);
+    smoothHead = [
+      smoothHead[0] + shortestDelta(smoothHead[0], head[0]) * kHead,
+      lerp(smoothHead[1], head[1], kHead),
+    ];
+
+    let target;
+    if (seg.type === 'intro') {
+      target = opening;
+    } else if (seg.type === 'pullback' || seg.type === 'end') {
+      target = closing;
+    } else if (camera === 'overview') {
+      target = facing(reveal);
+    } else {
+      const legIdx = seg.leg !== undefined ? seg.leg : Math.max(0, Math.min(legs.length - 1, seg.stop ? seg.stop - 1 : 0));
+      const c = cruise[legIdx];
+      const u = seg.type === 'travel' ? easeInOut(lt) : (seg.type === 'move' ? 0 : 1);
+      const wave = seg.type === 'travel' ? Math.sin(Math.PI * lt) : 0;
+      const sample = c.cam(u, wave);
+      target = {
+        center: smoothHead,
+        zoom: sample.zoom,
+        pitch: clamp(sample.pitch, 0, CINEMATIC_CAM_LIMITS.maxPitch),
+        bearing: camera === 'chase' ? sample.bearing : 0,
+        elevation: sample.elevation || 0,
+      };
+    }
+
+    currCam = stepCamera(currCam, target, CAM_DT, w, CINEMATIC_CAM_LIMITS, { zoom: 2.0, center: 1.8, angle: 2.0 });
+    camTrack.push(currCam);
+  }
+
   return {
     total: t, segs, captions, places, reachedAt, trail, legs, stops, overview, opening, closing, wraps, cruise, globe, size: [w, h], km: before,
     countries: visited.map(c => ({ ...c, at: reachedAt[c.stop] })), stats: settings.stats, titled,
     videoStyle: settings.videoStyle || 'cinematic', months, stopMonth, legMonth, monthKmBefore,
+    camTrack, camDt: CAM_DT,
   };
 }
 // points along the route just before and just after a stop
@@ -606,15 +791,13 @@ const legCoords = (trail, i) => {
 };
 
 const fade = (t, start, end, inMs = 300, outMs = 260) => clamp(Math.min((t - start) / inMs, (end - t) / outMs), 0, 1);
-const push = (cam, dz) => ({ ...cam, zoom: cam.zoom + dz });
-const spin = (cam, deg) => ({ ...cam, center: [cam.center[0] + deg, cam.center[1]] });
 
 export function frameAt(tl, ms) {
   if (tl.videoStyle === 'recap') return recapFrameAt(tl, ms);
   const t = clamp(ms, 0, tl.total - 0.01);
   const seg = tl.segs.find(s => t < s.end) || tl.segs[tl.segs.length - 1];
   const lt = clamp((t - seg.start) / (seg.end - seg.start), 0, 1);
-  const f = { t, seg: seg.type, cam: seg.cam && { ...seg.cam.to, zoom: lerp(seg.cam.from.zoom, seg.cam.to.zoom, (t - seg.cam.start) / (seg.cam.end - seg.cam.start)) }, vehicle: null, pulse: null, title: null, note: null, photos: null, stats: null, credit: 0, month: null };
+  const f = { t, seg: seg.type, cam: sampleCamTrack(tl.camTrack, tl.camDt, t), vehicle: null, pulse: null, title: null, note: null, photos: null, stats: null, credit: 0, month: null };
 
   let reached = 0;
   while (reached < tl.reachedAt.length && t >= tl.reachedAt[reached]) reached++;
@@ -625,26 +808,21 @@ export function frameAt(tl, ms) {
   let travelU = 0;
 
   if (seg.type === 'intro') {
-    f.cam = tl.globe ? spin(tl.opening, -26 * (1 - easeOutCubic(lt))) : push(tl.opening, -0.07 * (1 - easeOutCubic(lt)));
     if (seg.titled) f.title = { a: fade(t, seg.start, seg.end, 420, 420), k: clamp((t - seg.start) / 1100, 0, 1) };
-  } else if (seg.type === 'move' || seg.type === 'pullback') f.cam = lerpCam(seg.a, seg.b, lt);
-  else if (seg.type === 'travel') {
+  } else if (seg.type === 'travel') {
     const { f0, f1, heading } = tl.trail.legs[seg.leg], u = easeInOut(lt), wave = Math.sin(Math.PI * lt);
     travelU = u;
     f.reveal = f0 + (f1 - f0) * u;
     f.km += tl.legs[seg.leg].km * u;
-    f.cam = tl.cruise[seg.leg].cam(u, wave);
     // simulated altitude: 0 at take-off and landing, 1 at cruise
     f.vehicle = { at: trailPoint(tl.trail, f.reveal), mode: tl.legs[seg.leg].mode, heading: sampleTable(heading, u), alt: wave };
   } else if (seg.type === 'arrival') {
     const { f1, heading } = tl.trail.legs[seg.leg];
-    f.cam = lerpCam(seg.a, seg.b, lt);
     f.vehicle = { at: trailPoint(tl.trail, f1), mode: tl.legs[seg.leg].mode, heading: heading[heading.length - 1], alt: 0, fade: clamp((1 - lt) * 2.4, 0, 1) };
     f.pulse = { stop: seg.leg + 1, k: easeOutCubic(lt) };
   } else if (seg.type === 'photo') f.photos = { stop: seg.stop, k: seg.k, n: seg.n, enter: clamp((t - seg.start) / 420, 0, 1), lt, a: fade(t, seg.start0, seg.end0, 220, 280) };
   else if (seg.type === 'note') f.note = { stop: seg.stop, a: fade(t, seg.start, seg.end, 300, 300) };
   else if (seg.type === 'end') {
-    f.cam = tl.globe ? spin(tl.closing, (tl.wraps ? -80 : 30) * lt * lt) : push(tl.closing, 0.06 * lt * lt);
     if (tl.stats) f.stats = { a: clamp((t - seg.start) / 420, 0, 1), k: clamp((t - seg.start) / 1500, 0, 1) };
   }
   // map data credit, held over the closing shot

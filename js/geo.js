@@ -111,6 +111,34 @@ export function simplify(coords, max) {
   return out;
 }
 
+// Zoom-aware Douglas–Peucker simplification for drawing: returns a new array
+// with tolerance matching `pxTol` screen pixels at `zoom`, capped at `maxPts`.
+// Never mutates the original route coordinates.
+export function simplifyByZoom(coords, zoom = 5, maxPts = 2000, pxTol = 1.2) {
+  if (!coords || coords.length <= 2) return coords || [];
+  const tol = pxTol / (512 * Math.pow(2, clamp(zoom, 0, 18)));
+  const pts = coords.map(c => [mercX(c[0]), mercY(c[1])]);
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [s, e] = stack.pop();
+    if (e - s <= 1) continue;
+    const ax = pts[s][0], ay = pts[s][1];
+    const dx = pts[e][0] - ax, dy = pts[e][1] - ay;
+    const len = Math.hypot(dx, dy);
+    let best = -1, bd = tol;
+    for (let i = s + 1; i < e; i++) {
+      const px = pts[i][0] - ax, py = pts[i][1] - ay;
+      const d = len > 1e-15 ? Math.abs(px * dy - py * dx) / len : Math.hypot(px, py);
+      if (d > bd) { bd = d; best = i; }
+    }
+    if (best > 0) { keep[best] = 1; stack.push([s, best], [best, e]); }
+  }
+  const out = coords.filter((_, i) => keep[i]);
+  return out.length > maxPts ? simplify(out, maxPts) : out;
+}
+
 // Center and zoom that fit coords into a w×h viewport, with uneven padding
 // { l, r, t, b } so the frame can keep clear of the caption strip.
 export function fitCoords(coords, w, h, pad) {

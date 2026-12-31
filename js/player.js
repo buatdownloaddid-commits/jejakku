@@ -3,7 +3,7 @@
 import { S, emit, on } from './store.js';
 import { ASPECTS } from './model.js';
 import { buildTimeline, chapterTimes, frameAt, nearRoute } from './timeline.js';
-import { drawScene, drawSpace, labelBoxes, labelSides, loadFonts } from './scene.js';
+import { drawScene, drawSpace, getRenderStats, labelBoxes, labelSides, loadFonts } from './scene.js';
 import { legsNow, traceAll } from './routing.js';
 import { countryAt, countryName, loadCountries, visited } from './countries.js';
 import { preloadIcons } from './icons.js';
@@ -13,7 +13,52 @@ import * as audio from './audio.js';
 import { glide, still } from './motion.js';
 
 export const P = { on: false, playing: false, held: false, busy: false, exporting: false, t: 0, tl: null };
-let raf = 0, clock = 0, track = null, sides = null, quality = 1, gen = 0;
+const PREVIEW_MAX_FPS = 30;
+const MIN_FRAME_MS = 1000 / PREVIEW_MAX_FPS;
+const DEBUG_MODE = typeof location !== 'undefined' && new URLSearchParams(location.search).get('debug') === '1';
+let raf = 0, clock = 0, lastFrameAt = 0, frameBusy = false, track = null, sides = null, quality = 1, gen = 0;
+let lastOverlayKey = '', lastTimeEmitAt = 0, lastTimeSec = -1;
+let debugEl = null, dbgFrames = 0, dbgSince = 0, dbgFps = 0;
+
+function ensureDebugHud() {
+  if (!DEBUG_MODE || typeof document === 'undefined') return null;
+  if (!debugEl) {
+    debugEl = document.createElement('div');
+    debugEl.id = 'debug-hud';
+    debugEl.style.cssText = 'position:fixed;top:10px;left:10px;z-index:9999;padding:4px 8px;border-radius:6px;background:rgba(4,8,16,.78);color:#38bdf8;font:600 11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;pointer-events:none;border:1px solid rgba(56,189,248,.35);';
+    document.body.appendChild(debugEl);
+  }
+  return debugEl;
+}
+function updateDebugHud(now) {
+  if (!DEBUG_MODE) return;
+  const el = ensureDebugHud();
+  if (!el) return;
+  dbgFrames++;
+  if (!dbgSince) dbgSince = now;
+  const elapsed = now - dbgSince;
+  if (elapsed >= 500) {
+    dbgFps = Math.round((dbgFrames * 1000) / elapsed);
+    dbgFrames = 0;
+    dbgSince = now;
+  }
+  const st = getRenderStats();
+  el.textContent = `FPS: ${dbgFps} | Titik rute: ${st.drawnPts}${st.cacheHit ? ' (cache)' : ''}`;
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (!P.on) return;
+    if (document.hidden) {
+      cancelAnimationFrame(raf);
+      if (P.playing) audio.stopBuffer();
+    } else if (P.playing && !P.exporting) {
+      clock = performance.now();
+      lastFrameAt = 0;
+      sound();
+      raf = requestAnimationFrame(tick);
+    }
+  });
+}
 
 /* ---- the timeline, always available so the dock can show it ---- */
 let elev = [];
@@ -56,10 +101,11 @@ export function dissolve(ms = 320) {
   requestAnimationFrame(() => requestAnimationFrame(() => lift(ms)));
 }
 function setQuality() {
-  // lettering is drawn at the screen's own resolution; only the map may economise
-  const [w] = ASPECTS[S.settings.aspect], r = clamp((devicePixelRatio || 1) * P.scale, 0.8, 3);
-  M.map.setPixelRatio(Math.min(r, 2) * quality);
-  size(Math.round(w * r));
+  // Preview renders at max 1× design size (540×960 for 9:16), scaled via CSS. Export stays full 1080×1920.
+  const [w, h] = ASPECTS[S.settings.aspect];
+  const scaleCap = w <= h ? Math.min(1, 540 / w, 960 / h) : Math.min(1, 960 / w, 540 / h);
+  M.map.setPixelRatio(clamp(quality * scaleCap, 0.5, 1));
+  size(Math.round(w * scaleCap), Math.round(h * scaleCap));
 }
 export function size(W, H = Math.round(W * ASPECTS[S.settings.aspect][1] / ASPECTS[S.settings.aspect][0])) { const c = out(); if (c.width !== W || c.height !== H) { c.width = W; c.height = H; } }
 // space sits on its own canvas behind the (transparent) map
@@ -83,22 +129,42 @@ export function overlay(ctx, f, W, H) {
   const s = W / P.tl.size[0];
   drawScene(ctx, P.tl, f, {
     W, H, s, settings: S.settings, stops: P.tl.stops, sides, bearing: f.cam.bearing, pitch: f.cam.pitch, occluded: M.occluded,
+    exporting: P.exporting,
     project: (lng, lat) => { const [x, y] = M.project(lng, lat); return [x * s, y * s]; },
     countryOf: st => countryName(countryAt(st.lng, st.lat)),
   });
 }
+function overlayKeyOf(f, W, H) {
+  const kmRounded = f.recap ? Math.round(f.recap.cumulativeKm * 10) : Math.round((f.km || 0) * 10);
+  const mKmRounded = f.recap ? Math.round(f.recap.monthKm * 10) : 0;
+  return `${Math.round(P.t / 16)}|${W}x${H}|${S.settings.style}|${S.settings.videoStyle}|${kmRounded}|${mKmRounded}|${f.recap?.monthIndex ?? -1}|${f.recap?.isClosing ? 1 : 0}`;
+}
 let painting = false;
-export function paint() {
-  if (!P.on || !P.tl || painting || P.exporting || !M.isReady()) return;
+export function paint(force = false) {
+  if (!P.on || !P.tl || painting || P.exporting || !M.isReady() || document.hidden) return;
   painting = true;
   const f = pose(P.t), c = out(), ctx = c.getContext('2d');
   M.map.redraw(); space(f.cam.center[0]);
-  ctx.clearRect(0, 0, c.width, c.height);
-  overlay(ctx, f, c.width, c.height);
+  const key = overlayKeyOf(f, c.width, c.height);
+  if (force || key !== lastOverlayKey) {
+    ctx.clearRect(0, 0, c.width, c.height);
+    overlay(ctx, f, c.width, c.height);
+    lastOverlayKey = key;
+  }
   painting = false;
 }
-// tiles that land while paused need a repaint of the still frame
-const onIdleRender = () => { if (P.on && !P.playing && !P.exporting && !painting) { painting = true; const c = out(), ctx = c.getContext('2d'); ctx.clearRect(0, 0, c.width, c.height); overlay(ctx, frameAt(P.tl, P.t), c.width, c.height); painting = false; } };
+// tiles that land while paused only repaint overlay if state actually changed
+const onIdleRender = () => {
+  if (!P.on || P.playing || P.exporting || painting || document.hidden) return;
+  const c = out(), f = frameAt(P.tl, P.t), key = overlayKeyOf(f, c.width, c.height);
+  if (key === lastOverlayKey) return;
+  painting = true;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  overlay(ctx, f, c.width, c.height);
+  lastOverlayKey = key;
+  painting = false;
+};
 
 /* ---- entering and leaving film mode ---- */
 async function prepare(status) {
@@ -135,7 +201,7 @@ export async function enter(t = 0, status) {
   P.on = true; P.t = clamp(t, 0, P.tl.total);
   M.setMode(true);
   if (fresh) { quality = 1; M.map.on('render', onIdleRender); }
-  layout(); load(); paint();
+  layout(); load(); paint(true);
   emit('player');
   return true;
 }
@@ -161,7 +227,7 @@ export function refresh(cut) {
   P.t = clamp(P.t * P.tl.total / was, 0, P.tl.total);
   if (cut) { M.setMode(true); layout(); load(); } else if (S.settings.videoStyle !== 'recap') M.guard(labelBoxes(P.tl, sides, S.settings));
   if (P.playing && Math.abs(P.tl.total - was) > 1 && track) return void rebuild();        // the music has to fit the new length
-  paint(); emit('player');
+  paint(true); emit('player');
 }
 // settings or stops changed while a session is open: rebuild at the same spot
 export async function rebuild(fromStart) {
@@ -171,7 +237,7 @@ export async function rebuild(fromStart) {
   pause();
   if (!await prepare()) return;
   P.t = fromStart ? 0 : clamp(at * P.tl.total, 0, P.tl.total);
-  M.setMode(true); layout(); load(); paint(); emit('player');
+  M.setMode(true); layout(); load(); paint(true); emit('player');
   if (was) play();
 }
 
@@ -184,10 +250,10 @@ export async function play(status) {
   const token = gen;
   P.busy = true; starting = token; emit('player');
   status?.('prep_map');
-  await Promise.all([M.prefetch(cams(P.t, P.t + 5000, 350), 2600), musicReady(status)]);
+  await Promise.all([M.prefetch(cams(P.t, P.t + 12000, 350), 3200), musicReady(status)]);
   if (token !== gen || !P.on) return;
   P.busy = false; starting = -1;
-  P.playing = true; P.held = false; clock = performance.now(); slow = 0; frames = 0;
+  P.playing = true; P.held = false; clock = performance.now(); lastFrameAt = 0; frameBusy = false; slow = 0; frames = 0;
   sound();
   raf = requestAnimationFrame(tick); emit('player');
 }
@@ -203,17 +269,29 @@ const cams = (a, b, step) => { const list = []; for (let t = a; t < Math.min(b, 
 
 let slow = 0, frames = 0, ahead = 0;
 function tick(now) {
-  if (!P.playing) return;
-  const dt = now - clock; clock = now;
-  if (P.held) { raf = requestAnimationFrame(tick); return; }
-  // after a long stall (tab switch, tile burst) resume from here, not later
-  if (dt > 250) sound(); else P.t += dt;
-  if (P.t >= P.tl.total) { P.t = P.tl.total; paint(); pause(); emit('ended'); return; }
-  paint(); emit('time');
-  if (now - ahead > 700) { ahead = now; M.prefetch(cams(P.t + 2500, P.t + 8000, 450), 0); }
-  // drop the preview resolution once if this machine can't keep up
-  if (++frames > 30 && quality === 1) { slow = slow * 0.95 + dt * 0.05; if (frames > 90 && slow > 30) { quality = 0.66; setQuality(); } }
+  if (!P.playing || document.hidden) return;
   raf = requestAnimationFrame(tick);
+  // Skip if previous frame is still rendering or within the 30 fps frame budget
+  if (frameBusy || (lastFrameAt && now - lastFrameAt < MIN_FRAME_MS)) return;
+  const dt = now - clock; clock = now; lastFrameAt = now;
+  if (P.held) return;
+  frameBusy = true;
+  try {
+    // after a long stall (tab switch, tile burst) resume from here, not later
+    if (dt > 250) sound(); else P.t += dt;
+    if (P.t >= P.tl.total) { P.t = P.tl.total; paint(true); pause(); emit('ended'); return; }
+    paint();
+    updateDebugHud(now);
+    const secBucket = Math.floor(P.t / 100);
+    if (secBucket !== lastTimeSec || now - lastTimeEmitAt > 120) {
+      lastTimeSec = secBucket; lastTimeEmitAt = now; emit('time');
+    }
+    if (now - ahead > 700) { ahead = now; M.prefetch(cams(P.t + 1500, P.t + 12000, 600), 0); }
+    // drop the preview resolution once if this machine can't keep up
+    if (++frames > 20 && quality === 1) { slow = slow * 0.92 + dt * 0.08; if (frames > 60 && slow > 48) { quality = 0.72; setQuality(); } }
+  } finally {
+    frameBusy = false;
+  }
 }
 export function pause() {
   if (!P.playing) return;
@@ -230,7 +308,7 @@ export function release() { if (P.playing && P.held) { P.held = false; clock = p
 export async function seek(t, status) {
   if (P.exporting || P.busy) return;
   if (!P.on) return void await enter(t, status);
-  P.t = clamp(t, 0, P.tl.total); paint(); emit('time');
+  P.t = clamp(t, 0, P.tl.total); paint(true); emit('time');
   if (P.playing && !P.held) sound();
 }
 export const chapters = () => (P.tl ? chapterTimes(P.tl) : []);

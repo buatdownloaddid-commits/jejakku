@@ -151,7 +151,7 @@ test('countries: inland, harbour and open-sea points', async () => {
   assert.equal(c.isInland(112.7521, -7.2575), false);  // Surabaya (port)
 });
 
-const { buildTimeline, frameAt, chapterTimes, parseStopMonth, RECAP_MONTH_COLORS } = await import('../js/timeline.js');
+const { buildTimeline, frameAt, chapterTimes, parseStopMonth, RECAP_MONTH_COLORS, RECAP_CAM_LIMITS, CINEMATIC_CAM_LIMITS } = await import('../js/timeline.js');
 const demo = over => {
   const st = [['Lisbon', -9.14, 38.72], ['Madrid', -3.7, 40.42], ['Tokyo', 139.77, 35.68], ['LA', -118.24, 34.05]].map(([name, lng, lat], i) => model.makeStop({ name, lng, lat, mode: i > 1 ? 'plane' : 'car' }));
   st[1].note = 'A note'; st[2].photos = [{}, {}, {}];
@@ -159,17 +159,21 @@ const demo = over => {
   for (let i = 1; i < st.length; i++) { const c = geo.greatCircle([lng, st[i - 1].lat], [st[i].lng, st[i].lat]); lng = c.at(-1)[0]; legs.push({ coords: c, km: geo.pathKm(c), mode: st[i].mode }); }
   return buildTimeline({ stops: st, legs, settings: model.normalizeSettings({ title: 'T', ...over }) });
 };
-test('the camera never jumps between frames, in every camera and frame shape', () => {
+test('the camera never jumps and obeys hard speed and pitch caps in every camera and frame shape', () => {
+  assert.equal(CINEMATIC_CAM_LIMITS.maxZoomPerSec, 0.25);
+  assert.equal(CINEMATIC_CAM_LIMITS.maxPanFracPerSec, 0.06);
+  assert.equal(CINEMATIC_CAM_LIMITS.maxPitch, 25);
+  const dt = 1 / 60;
   for (const camera of ['follow', 'tilt', 'chase', 'overview']) for (const aspect of ['16:9', '9:16']) for (const globe of [false, true]) {
-    const tl = demo({ camera, aspect, globe });
+    const tl = demo({ camera, aspect, globe }), w = tl.size[0];
     let prev = frameAt(tl, 0).cam;
-    for (let ms = 1000 / 60; ms < tl.total; ms += 1000 / 60) {
+    for (let ms = dt * 1000; ms < tl.total; ms += dt * 1000) {
       const c = frameAt(tl, ms).cam, tag = `${camera} ${aspect} globe=${globe} @${ms | 0} ${frameAt(tl, ms).seg}`;
-      const px = Math.hypot(geo.shortestDelta(prev.center[0], c.center[0]) / 360, geo.mercY(prev.center[1]) - geo.mercY(c.center[1])) * 512 * 2 ** c.zoom;
-      assert.ok(px < 90, `${tag}: moved ${px}px`);
-      assert.ok(Math.abs(c.zoom - prev.zoom) < 0.12, `${tag}: zoom ${prev.zoom}→${c.zoom}`);
-      assert.ok(Math.abs(geo.shortestDelta(prev.bearing, c.bearing)) < 4.5, `${tag}: bearing ${prev.bearing}→${c.bearing}`);
-      assert.ok(Math.abs(c.pitch - prev.pitch) < 3 && c.pitch <= 60.01, `${tag}: pitch`);
+      const px = Math.hypot(geo.shortestDelta(prev.center[0], c.center[0]) / 360, geo.mercY(prev.center[1]) - geo.mercY(c.center[1])) * 512 * 2 ** prev.zoom;
+      assert.ok(px <= CINEMATIC_CAM_LIMITS.maxPanFracPerSec * w * dt + 0.08, `${tag}: moved ${px}px (limit ${(CINEMATIC_CAM_LIMITS.maxPanFracPerSec * w * dt).toFixed(2)})`);
+      assert.ok(Math.abs(c.zoom - prev.zoom) <= CINEMATIC_CAM_LIMITS.maxZoomPerSec * dt + 1e-4, `${tag}: zoom ${prev.zoom}→${c.zoom}`);
+      assert.ok(Math.abs(geo.shortestDelta(prev.bearing, c.bearing)) < 1.2, `${tag}: bearing ${prev.bearing}→${c.bearing}`);
+      assert.ok(Math.abs(c.pitch - prev.pitch) < 1.2 && c.pitch <= 25.01, `${tag}: pitch ${c.pitch}`);
       prev = c;
     }
   }
@@ -564,20 +568,26 @@ test('Rekap Bulanan follows exact 12-month colors, anti-dizzy zoom-out, closing 
     assert.ok(tl.recapMonths[idx].endMs - tl.recapMonths[idx].startMs <= 46, `empty month ${idx} too slow`);
   }
 
-  // Anti-dizzy camera: fixed center, pitch=0, bearing=0, continuous monotonic zoom-out 1.12x -> 1.00x
+  // Cumulative-bbox camera: starts closer on Jan, zooms out gently, pitch=0, bearing=0,
+  // obeys hard speed limits (max 0.08 zoom/s, max 1.5% screen width/s), ends at full-year 10% margin frame
+  assert.equal(RECAP_CAM_LIMITS.maxZoomPerSec, 0.08);
+  assert.equal(RECAP_CAM_LIMITS.maxPanFracPerSec, 0.015);
   const fStart = frameAt(tl, 0);
-  const fMid = frameAt(tl, tl.total * 0.5);
   const fEnd = frameAt(tl, tl.total);
-  near(fStart.cam.zoom - fEnd.cam.zoom, Math.log2(1.12), 1e-6);
+  assert.ok(fStart.cam.zoom > fEnd.cam.zoom, `expected start zoom (${fStart.cam.zoom}) > end zoom (${fEnd.cam.zoom})`);
   assert.equal(fStart.cam.pitch, 0);
   assert.equal(fStart.cam.bearing, 0);
-  assert.deepEqual(fStart.cam.center, fMid.cam.center);
-  assert.deepEqual(fMid.cam.center, fEnd.cam.center);
-  let prevZoom = fStart.cam.zoom;
-  for (let ms = 250; ms <= tl.total; ms += 250) {
-    const z = frameAt(tl, ms).cam.zoom;
-    assert.ok(z <= prevZoom + 1e-9, `camera zoomed in at ${ms}ms`);
-    prevZoom = z;
+  const w = tl.size[0], dt = 0.25;
+  let prevCam = fStart.cam;
+  for (let ms = dt * 1000; ms <= tl.total; ms += dt * 1000) {
+    const c = frameAt(tl, ms).cam;
+    const dz = Math.abs(c.zoom - prevCam.zoom);
+    const px = Math.hypot(geo.shortestDelta(prevCam.center[0], c.center[0]) / 360, geo.mercY(prevCam.center[1]) - geo.mercY(c.center[1])) * 512 * 2 ** prevCam.zoom;
+    assert.ok(dz <= RECAP_CAM_LIMITS.maxZoomPerSec * dt + 1e-4, `recap zoom too fast at ${ms}ms: ${dz}`);
+    assert.ok(px <= RECAP_CAM_LIMITS.maxPanFracPerSec * w * dt + 0.15, `recap pan too fast at ${ms}ms: ${px}px`);
+    assert.equal(c.pitch, 0);
+    assert.equal(c.bearing, 0);
+    prevCam = c;
   }
 
   // +km resets to 0 at start of a new active month, while previous month routes remain drawn
@@ -602,6 +612,32 @@ test('Rekap Bulanan follows exact 12-month colors, anti-dizzy zoom-out, closing 
   assert.equal(fHold.recap.closingFadeOut, 0);
   assert.equal(fHold.recap.closingFadeIn, 1);
 });
+
+test('simplifyByZoom preserves endpoints, never mutates source, and caps drawn points', () => {
+  const pts = Array.from({ length: 4500 }, (_, i) => [106 + i * 0.002, -6.2 - Math.sin(i / 40) * 0.5]);
+  const copy = pts.map(p => [...p]);
+  const lowZoom = geo.simplifyByZoom(pts, 4, 2000, 1.35);
+  const highZoom = geo.simplifyByZoom(pts, 10, 2000, 1.35);
+  assert.deepEqual(pts, copy, 'source route data must never be mutated');
+  assert.ok(lowZoom.length <= 2000 && lowZoom.length >= 2);
+  assert.ok(highZoom.length <= 2000 && highZoom.length >= lowZoom.length);
+  assert.deepEqual(lowZoom[0], pts[0]);
+  assert.deepEqual(lowZoom.at(-1), pts.at(-1));
+});
+
+test('createLruCache bounds size and evicts least-recently-used entry', async () => {
+  const { createLruCache } = await import('../js/util.js');
+  const cache = createLruCache(3);
+  cache.set('a', 1); cache.set('b', 2); cache.set('c', 3);
+  assert.equal(cache.has('a'), true); // touch 'a' so 'b' becomes oldest
+  cache.set('d', 4);
+  assert.equal(cache.size, 3);
+  assert.equal(cache.has('b'), false);
+  assert.equal(cache.has('a'), true);
+  assert.equal(cache.has('c'), true);
+  assert.equal(cache.has('d'), true);
+});
+
 
 
 

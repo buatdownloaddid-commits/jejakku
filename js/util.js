@@ -63,3 +63,32 @@ export function downloadBlob(blob, filename) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
 }
+
+// Simple Map-backed LRU cache for tile/polyline caching with bounded memory.
+export function createLruCache(limit = 150) {
+  const store = new Map();
+  return {
+    get size() { return store.size; },
+    has(key) {
+      if (!store.has(key)) return false;
+      const val = store.get(key);
+      store.delete(key);
+      store.set(key, val);
+      return true;
+    },
+    get(key) {
+      if (!store.has(key)) return undefined;
+      const val = store.get(key);
+      store.delete(key);
+      store.set(key, val);
+      return val;
+    },
+    set(key, val = true) {
+      if (store.has(key)) store.delete(key);
+      else if (store.size >= limit) store.delete(store.keys().next().value);
+      store.set(key, val);
+    },
+    delete(key) { store.delete(key); },
+    clear() { store.clear(); },
+  };
+}

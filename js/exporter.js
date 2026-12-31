@@ -150,8 +150,8 @@ export async function exportVideo(progress) {
           emit('time');
           await nap(0);                        // let the page breathe and Cancel work
         }
-        // load what the next seconds need while this one encodes
-        if (t - ahead > 900) { ahead = t; const next = []; for (let k = 1; k < 17; k++) next.push(pl.camAt(t + k * 400)); M.prefetch(next, 0); }
+        // load what the next 12 seconds need while this one encodes
+        if (t - ahead > 700) { ahead = t; const next = []; for (let k = 1; k <= 24; k++) next.push(pl.camAt(t + k * 500)); M.prefetch(next, 0); }
       }
       progress('finishing', {}, 1);
       await enc.flush();

@@ -7,6 +7,7 @@ import { MODES } from './model.js';
 import { balanceLines, ellipsize } from './text.js';
 import { DARK_STYLES, creditLine, spaceOf } from './styles.js';
 import { t } from './strings.js';
+import { simplifyByZoom } from './geo.js';
 
 const CJK_SANS = '"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif';
 const CJK_SERIF = '"Songti SC","Noto Serif CJK SC","STSong","SimSun",serif';
@@ -422,11 +423,39 @@ function drawStats(ctx, tl, st, env, face, m, title, tall) {
   ctx.restore();
 }
 
-/* ---- Rekap Bulanan: exact cardless night-satellite yearly recap ---- */
-function drawRecapRoutes(ctx, segments, env) {
+const RECAP_FONT = (px, w = 700) => `${w} ${px}px "Bricolage Grotesque","Instrument Sans",system-ui,sans-serif`;
+const MAX_RECAP_PTS = 2000;
+const completedCache = { canvas: null, ctx: null, tl: null, W: 0, H: 0, count: -1, style: '', cam: null, pts: 0, version: '' };
+const renderStats = { drawnPts: 0, cacheHit: false };
+export const getRenderStats = () => ({ ...renderStats });
+
+function simplifySegments(segments, zoom, maxTotalPts) {
+  if (!segments.length) return { list: [], totalPts: 0 };
+  const rawTotal = segments.reduce((sum, seg) => sum + (seg.coords?.length || 0), 0);
+  const perSegBase = rawTotal > maxTotalPts ? Math.max(8, Math.floor(maxTotalPts / segments.length)) : maxTotalPts;
+  const list = [];
+  let used = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const pts = seg.coords;
+    if (!pts || pts.length < 2) continue;
+    const remaining = maxTotalPts - used;
+    if (remaining < 2) break;
+    const budget = Math.min(remaining, Math.max(2, perSegBase));
+    const simp = simplifyByZoom(pts, zoom, budget, 1.35);
+    if (simp.length >= 2) {
+      list.push({ color: seg.color, active: seg.active, coords: simp });
+      used += simp.length;
+    }
+  }
+  return { list, totalPts: used };
+}
+
+function drawRecapSegmentBatch(ctx, segments, env) {
   const { s } = env;
-  const lineW = 2.0 * s;     // ~4px at 1080×1920 (s = 2)
-  const glowW = 5.4 * s;
+  const lineW = 3.0 * s;     // ~6px at 1080×1920 (s = 2)
+  const glowW = 7.4 * s;
+  let drawnPts = 0;
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -438,84 +467,125 @@ function drawRecapRoutes(ctx, segments, env) {
     let lastX = -1e9, lastY = -1e9;
     for (let i = 0; i < pts.length; i++) {
       const [x, y] = env.project(pts[i][0], pts[i][1]);
-      if (i === 0 || i === pts.length - 1 || Math.abs(x - lastX) + Math.abs(y - lastY) > 0.65) {
+      if (i === 0 || i === pts.length - 1 || Math.abs(x - lastX) + Math.abs(y - lastY) > 0.75) {
         projected.push([x, y]);
         lastX = x;
         lastY = y;
       }
     }
     if (projected.length < 2) continue;
+    drawnPts += projected.length;
 
     ctx.beginPath();
     ctx.moveTo(projected[0][0], projected[0][1]);
     for (let i = 1; i < projected.length; i++) ctx.lineTo(projected[i][0], projected[i][1]);
 
-    // Subtle same-color glow
-    ctx.strokeStyle = hexA(seg.color, seg.active ? 0.28 : 0.18);
+    // Two-pass glow: wide translucent line underneath + crisp core line on top (zero shadowBlur!)
+    ctx.globalAlpha = seg.active ? 0.28 : 0.18;
+    ctx.strokeStyle = seg.color;
     ctx.lineWidth = glowW;
-    shadow(ctx, hexA(seg.color, 0.55), 5 * s, 0);
     ctx.stroke();
 
-    // Crisp 4px core in exact month color
-    noShadow(ctx);
-    ctx.strokeStyle = seg.color;
-    ctx.globalAlpha = seg.active ? 1 : 0.9;
+    ctx.globalAlpha = seg.active ? 1 : 0.94;
     ctx.lineWidth = lineW;
     ctx.stroke();
-    ctx.globalAlpha = 1;
   }
   ctx.restore();
+  return drawnPts;
+}
+
+function ensureCompletedCache(tl, completed, f, env) {
+  const { W, H, s, settings } = env;
+  const c = f.cam;
+  const canReuse = !env.exporting && completedCache.canvas && completedCache.tl === tl
+    && completedCache.W === W && completedCache.H === H
+    && completedCache.count === completed.length
+    && completedCache.style === settings.style
+    && completedCache.cam
+    && Math.abs(completedCache.cam.zoom - c.zoom) <= 0.008
+    && Math.abs(completedCache.cam.bearing - c.bearing) <= 0.2
+    && Math.abs(completedCache.cam.pitch - c.pitch) <= 0.2;
+
+  if (canReuse) {
+    const [ox, oy] = env.project(completedCache.cam.center[0], completedCache.cam.center[1]);
+    const [nx, ny] = env.project(c.center[0], c.center[1]);
+    if (Math.hypot(nx - ox, ny - oy) <= 0.75 * s) {
+      return true; // cache hit
+    }
+  }
+
+  if (!completedCache.canvas || completedCache.W !== W || completedCache.H !== H) {
+    completedCache.canvas = typeof OffscreenCanvas !== 'undefined'
+      ? new OffscreenCanvas(W, H)
+      : Object.assign(document.createElement('canvas'), { width: W, height: H });
+    completedCache.ctx = completedCache.canvas.getContext('2d');
+  }
+  const octx = completedCache.ctx;
+  octx.clearRect(0, 0, W, H);
+  const completedBudget = Math.floor(MAX_RECAP_PTS * 0.7);
+  const { list } = simplifySegments(completed, c.zoom, completedBudget);
+  completedCache.pts = drawRecapSegmentBatch(octx, list, env);
+  completedCache.tl = tl;
+  completedCache.W = W;
+  completedCache.H = H;
+  completedCache.count = completed.length;
+  completedCache.style = settings.style;
+  completedCache.cam = { center: [c.center[0], c.center[1]], zoom: c.zoom, bearing: c.bearing, pitch: c.pitch };
+  return false;
 }
 
 function drawRecapHead(ctx, headPoint, color, alpha, env) {
   if (!headPoint || alpha < 0.01) return;
   const { W, H, s } = env;
   const [hx, hy] = env.project(headPoint[0], headPoint[1]);
-  if (hx < -80 * s || hx > W + 80 * s || hy < -80 * s || hy > H + 80 * s) return;
+  if (hx < -100 * s || hx > W + 100 * s || hy < -100 * s || hy > H + 100 * s) return;
 
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  // Glowing white dot right on the route head with active month color halo
-  const haloR = 14 * s;
-  const halo = ctx.createRadialGradient(hx, hy, 1 * s, hx, hy, haloR);
-  halo.addColorStop(0, hexA(color, 0.9));
-  halo.addColorStop(0.45, hexA(color, 0.35));
-  halo.addColorStop(1, hexA(color, 0));
-  ctx.fillStyle = halo;
-  ctx.beginPath();
-  ctx.arc(hx, hy, haloR, 0, Math.PI * 2);
-  ctx.fill();
+  // Halo using layered translucent circles (zero shadowBlur!)
+  ctx.fillStyle = hexA(color, 0.22);
+  ctx.beginPath(); ctx.arc(hx, hy, 15 * s, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = hexA(color, 0.42);
+  ctx.beginPath(); ctx.arc(hx, hy, 8.5 * s, 0, Math.PI * 2); ctx.fill();
 
   ctx.beginPath();
-  ctx.arc(hx, hy, 3.6 * s, 0, Math.PI * 2);
+  ctx.arc(hx, hy, 4.2 * s, 0, Math.PI * 2);
   ctx.fillStyle = '#ffffff';
-  shadow(ctx, color, 6 * s, 0);
   ctx.fill();
-  noShadow(ctx);
 
-  // Upright dark circular motorcycle badge (~56px diameter at 1080×1920 → r = 14*s)
-  const r = 14 * s;
+  // Upright dark circular motorcycle badge (~72px diameter at 1080×1920 → r = 18*s)
+  const r = 18 * s;
   const cx = clamp(hx, r + 8 * s, W - r - 8 * s);
-  const cy = clamp(hy - 22 * s, r + 8 * s, H - r - 8 * s);
+  const cy = clamp(hy - 26 * s, r + 8 * s, H - r - 8 * s);
 
-  shadow(ctx, 'rgba(0, 0, 0, 0.65)', 10 * s, 3 * s);
+  // Subtle drop disk instead of expensive shadowBlur
+  ctx.beginPath();
+  ctx.arc(cx, cy + 2.5 * s, r + 1.5 * s, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
+  ctx.fill();
+
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(8, 13, 24, 0.95)';
+  ctx.fillStyle = 'rgba(12, 20, 34, 0.72)';
   ctx.fill();
-  noShadow(ctx);
 
-  ctx.lineWidth = 2.2 * s;
+  ctx.lineWidth = 3.0 * s;
   ctx.strokeStyle = color;
   ctx.stroke();
 
-  // Always upright motorcycle icon, constant size regardless of zoom
-  icon(ctx, 'motorcycle', '#ffffff', cx, cy + 0.5 * s, 17 * s);
+  // Always upright motorcycle icon, large & clear even in small previews
+  icon(ctx, 'motorcycle', '#ffffff', cx, cy + 0.5 * s, 22 * s);
   ctx.restore();
 }
 
-function drawRecapScene(ctx, tl, f, env, face) {
+const crispShadow = (ctx, dy = 1.5, color = 'rgba(0, 0, 0, 0.68)') => {
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = dy;
+};
+
+function drawRecapScene(ctx, tl, f, env) {
   const { W, H, s, settings } = env;
   const r = f.recap;
   const months = tl.recapMonths || [];
@@ -524,93 +594,109 @@ function drawRecapScene(ctx, tl, f, env, face) {
   ctx.imageSmoothingQuality = 'high';
   ctx.textBaseline = 'alphabetic';
 
-  // Subtle dark navy wash so bright greens never leak through
-  ctx.fillStyle = 'rgba(3, 8, 18, 0.16)';
-  ctx.fillRect(0, 0, W, H);
+  // 1. Completed months cached on offscreen canvas; only redraw active month each frame
+  const completed = [];
+  const active = [];
+  for (const seg of r.drawnSegments) {
+    if (seg.active) active.push(seg); else completed.push(seg);
+  }
+  const hit = completed.length ? ensureCompletedCache(tl, completed, f, env) : false;
+  if (completed.length && completedCache.canvas) ctx.drawImage(completedCache.canvas, 0, 0);
 
-  // 1. Multicolor monthly route network
-  drawRecapRoutes(ctx, r.drawnSegments, env);
+  const completedPts = completed.length ? completedCache.pts : 0;
+  const activeBudget = Math.max(80, MAX_RECAP_PTS - completedPts);
+  const { list: activeSimp } = simplifySegments(active, f.cam.zoom, activeBudget);
+  const activePts = drawRecapSegmentBatch(ctx, activeSimp, env);
+  renderStats.drawnPts = completedPts + activePts;
+  renderStats.cacheHit = hit;
 
-  // 2. Glowing white dot & upright motorcycle badge (fades out during closing 2.5s)
+  // 2. Glowing white dot & upright 72px motorcycle badge (fades out during closing 2.5s)
   drawRecapHead(ctx, r.headPoint, r.monthColor, r.closingFadeOut, env);
 
-  // 3. Dark gradients at top and bottom edges (no cards, no boxes, no panels)
-  const topGrad = ctx.createLinearGradient(0, 0, 0, H * 0.34);
-  topGrad.addColorStop(0, 'rgba(4, 8, 16, 0.90)');
-  topGrad.addColorStop(0.55, 'rgba(4, 8, 16, 0.56)');
+  // 3. Dark gradients ONLY at top 18% and bottom 14% edges (middle stays completely clear)
+  const topH = H * 0.18;
+  const topGrad = ctx.createLinearGradient(0, 0, 0, topH);
+  topGrad.addColorStop(0, 'rgba(4, 8, 16, 0.80)');
+  topGrad.addColorStop(0.55, 'rgba(4, 8, 16, 0.42)');
   topGrad.addColorStop(1, 'rgba(4, 8, 16, 0)');
   ctx.fillStyle = topGrad;
-  ctx.fillRect(0, 0, W, H * 0.34);
+  ctx.fillRect(0, 0, W, topH);
 
-  const botGrad = ctx.createLinearGradient(0, H * 0.72, 0, H);
+  const botH = H * 0.14;
+  const botGrad = ctx.createLinearGradient(0, H - botH, 0, H);
   botGrad.addColorStop(0, 'rgba(4, 8, 16, 0)');
-  botGrad.addColorStop(0.5, 'rgba(4, 8, 16, 0.48)');
-  botGrad.addColorStop(1, 'rgba(4, 8, 16, 0.88)');
+  botGrad.addColorStop(0.45, 'rgba(4, 8, 16, 0.42)');
+  botGrad.addColorStop(1, 'rgba(4, 8, 16, 0.80)');
   ctx.fillStyle = botGrad;
-  ctx.fillRect(0, H * 0.72, W, H * 0.28);
+  ctx.fillRect(0, H - botH, W, botH);
 
-  // 4. Top centered overlay (top to bottom)
+  // 4. Top centered overlay (bold sans-serif, enlarged for 1080×1920)
   const cx = W / 2;
   const dTotal = distance(r.cumulativeKm, settings.units);
   const totalText = `${dTotal.n} ${dTotal.u}`;
   const tripTitle = settings.title.trim() || t('untitled');
 
   ctx.textAlign = 'center';
+  const maxTextW = W - 28 * s;
 
-  // (1) Total cumulative km — very large, bold white
-  let bigFs = 54 * s * face.scale;
-  ctx.font = face.display(bigFs, 700);
+  // (1) Total cumulative km — ~96px at 1080×1920 (48 * s)
+  let bigFs = 48 * s;
+  ctx.font = RECAP_FONT(bigFs, 800);
   ctx.letterSpacing = '-0.025em';
-  const maxTextW = W - 40 * s;
-  while (ctx.measureText(totalText).width > maxTextW && bigFs > 26 * s) {
+  while (ctx.measureText(totalText).width > maxTextW && bigFs > 28 * s) {
     bigFs *= 0.94;
-    ctx.font = face.display(bigFs, 700);
+    ctx.font = RECAP_FONT(bigFs, 800);
   }
-  const yTotal = 86 * s;
-  shadow(ctx, 'rgba(0, 0, 0, 0.65)', 14 * s, 2 * s);
+  const yTotal = 60 * s;
+  crispShadow(ctx, 2 * s);
   ctx.fillStyle = '#ffffff';
   ctx.fillText(totalText, cx, yTotal);
   ctx.letterSpacing = '0px';
 
-  // (2) & (3) Active playback: Month+Year (month color) + Trip title (white)
-  //           Closing 2.5s:    Trip count (white) + Period label (white)
+  // (2) Bulan & tahun (~48px = 24*s) and (3) Judul (~36px = 18*s)
   const yLine2 = yTotal + 30 * s;
-  const yLine3 = yLine2 + 21 * s;
+  const yLine3 = yLine2 + 24 * s;
   if (r.closingFadeOut > 0.01) {
     ctx.globalAlpha = r.closingFadeOut;
-    ctx.font = face.text(20 * s, 700);
+    ctx.font = RECAP_FONT(24 * s, 700);
     ctx.fillStyle = r.monthColor;
-    shadow(ctx, 'rgba(0, 0, 0, 0.7)', 10 * s, 1 * s);
+    crispShadow(ctx, 1.5 * s, 'rgba(0, 0, 0, 0.72)');
     ctx.fillText(ellipsize(ctx, r.monthLabel, maxTextW), cx, yLine2);
 
-    ctx.font = face.text(13 * s, 500);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-    shadow(ctx, 'rgba(0, 0, 0, 0.7)', 8 * s, 1 * s);
+    ctx.font = RECAP_FONT(18 * s, 600);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    crispShadow(ctx, 1.2 * s, 'rgba(0, 0, 0, 0.72)');
     ctx.fillText(ellipsize(ctx, tripTitle, maxTextW), cx, yLine3);
     ctx.globalAlpha = 1;
   }
   if (r.closingFadeIn > 0.01) {
     ctx.globalAlpha = r.closingFadeIn;
-    ctx.font = face.text(19 * s, 700);
+    ctx.font = RECAP_FONT(24 * s, 700);
     ctx.fillStyle = '#ffffff';
-    shadow(ctx, 'rgba(0, 0, 0, 0.7)', 10 * s, 1 * s);
+    crispShadow(ctx, 1.5 * s, 'rgba(0, 0, 0, 0.72)');
     ctx.fillText(t('recap_trips', { n: r.tripCount.toLocaleString('id-ID') }), cx, yLine2);
 
-    ctx.font = face.text(13.5 * s, 500);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.84)';
-    shadow(ctx, 'rgba(0, 0, 0, 0.7)', 8 * s, 1 * s);
+    ctx.font = RECAP_FONT(18 * s, 600);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
+    crispShadow(ctx, 1.2 * s, 'rgba(0, 0, 0, 0.72)');
     ctx.fillText(ellipsize(ctx, r.periodLabel, maxTextW), cx, yLine3);
     ctx.globalAlpha = 1;
   }
   noShadow(ctx);
 
-  // (4) Month strip: Jan Feb Mar Apr Mei Jun Jul Agu Sep Okt Nov Des
-  const stripPadX = 22 * s;
+  // (4) Month strip: Jan Feb Mar Apr Mei Jun Jul Agu Sep Okt Nov Des (~32px = 16*s)
+  const stripPadX = 12 * s;
   const stripW = W - stripPadX * 2;
   const colW = stripW / 12;
-  const yAbbr = yLine3 + 30 * s;
+  let stripFs = 16 * s;
+  ctx.font = RECAP_FONT(stripFs, 700);
+  const widestAbbr = Math.max(...months.map(mo => ctx.measureText(mo.abbr).width));
+  if (widestAbbr > colW - 4 * s) {
+    stripFs = Math.max(10.5 * s, stripFs * ((colW - 4 * s) / widestAbbr));
+  }
+  const yAbbr = yLine3 + 26 * s;
   const yBar = yAbbr + 6 * s;
-  const barH = 3 * s;
+  const barH = 4 * s;
 
   for (let i = 0; i < 12; i++) {
     const mo = months[i];
@@ -620,15 +706,15 @@ function drawRecapScene(ctx, tl, f, env, face) {
     const isActive = !r.isClosing && i === r.monthIndex;
     const isPast = r.isClosing || i < r.monthIndex;
 
-    ctx.font = face.text(10.5 * s, isActive ? 700 : 600);
-    ctx.fillStyle = isActive ? '#ffffff' : isPast ? 'rgba(255, 255, 255, 0.70)' : 'rgba(255, 255, 255, 0.35)';
-    shadow(ctx, 'rgba(0, 0, 0, 0.65)', 5 * s, 1 * s);
+    ctx.font = RECAP_FONT(stripFs, isActive ? 800 : 600);
+    ctx.fillStyle = isActive ? '#ffffff' : isPast ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.36)';
+    crispShadow(ctx, 1 * s, 'rgba(0, 0, 0, 0.72)');
     ctx.fillText(mo.abbr, xCenter, yAbbr);
     noShadow(ctx);
 
     // Thick colored bar underneath ONLY for months that have arrived
     if (prog > 0.001) {
-      const fullBarW = Math.max(8 * s, colW - 6 * s);
+      const fullBarW = Math.max(10 * s, colW - 6 * s);
       const bx = xCenter - fullBarW / 2;
       rounded(ctx, bx, yBar, fullBarW * clamp(prog, 0, 1), barH, barH / 2);
       ctx.fillStyle = mo.color;
@@ -636,16 +722,16 @@ function drawRecapScene(ctx, tl, f, env, face) {
     }
   }
 
-  // 5. Bottom centered overlay: "+142 km" in active month color (fades out during closing 2.5s)
+  // 5. Bottom centered overlay: "+142 km" (~68px at 1080×1920 = 34*s, bold sans-serif)
   if (r.closingFadeOut > 0.01) {
     const dm = distance(r.monthKm, settings.units);
     const deltaText = `+${dm.n} ${dm.u}`;
     ctx.globalAlpha = r.closingFadeOut;
-    ctx.font = face.display(38 * s * face.scale, 700);
+    ctx.font = RECAP_FONT(34 * s, 800);
     ctx.letterSpacing = '-0.02em';
     ctx.fillStyle = r.monthColor;
-    shadow(ctx, 'rgba(0, 0, 0, 0.78)', 14 * s, 2 * s);
-    ctx.fillText(deltaText, cx, H - 56 * s);
+    crispShadow(ctx, 2 * s, 'rgba(0, 0, 0, 0.78)');
+    ctx.fillText(deltaText, cx, H - 40 * s);
     ctx.letterSpacing = '0px';
     noShadow(ctx);
     ctx.globalAlpha = 1;
@@ -653,12 +739,12 @@ function drawRecapScene(ctx, tl, f, env, face) {
 
   // Optional user handle watermark
   if (settings.watermark.trim()) {
-    ctx.font = face.text(12 * s, 600);
+    ctx.font = RECAP_FONT(12 * s, 600);
     ctx.textAlign = 'center';
-    ctx.globalAlpha = 0.65;
+    ctx.globalAlpha = 0.70;
     ctx.fillStyle = '#ffffff';
-    shadow(ctx, 'rgba(0, 0, 0, 0.6)', 6 * s, 1 * s);
-    ctx.fillText(settings.watermark.trim(), cx, H - 18 * s);
+    crispShadow(ctx, 1 * s, 'rgba(0, 0, 0, 0.65)');
+    ctx.fillText(settings.watermark.trim(), cx, H - 14 * s);
     noShadow(ctx);
   }
   ctx.restore();

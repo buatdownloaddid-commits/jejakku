@@ -3,7 +3,7 @@
 import { S, change, emit } from './store.js';
 import { DARK_STYLES, SKY, dem, imagery, spaceOf, styleSpec } from './styles.js';
 import { fitCoords, haversine, mercX, mercY, shortestDelta, wrapLng } from './geo.js';
-import { clamp, nap } from './util.js';
+import { clamp, createLruCache, nap } from './util.js';
 import { legsNow, rough } from './routing.js';
 import { still } from './motion.js';
 import { countriesReady, visited } from './countries.js';
@@ -28,7 +28,7 @@ export function initMap() {
     // boot on a trivial one and switch
     style: { version: 8, sources: {}, layers: [] },
     canvasContextAttributes: { antialias: true, powerPreference: 'high-performance' },
-    attributionControl: { compact: true }, maxTileCacheSize: 1500, maxPitch: 75, fadeDuration: 220, trackResize: false /* player.layout() does it */,
+    attributionControl: { compact: true }, maxTileCacheSize: 150, maxPitch: 75, fadeDuration: 0, trackResize: false /* player.layout() does it */,
   });
   map.addControl(new gl.NavigationControl({ showCompass: true, visualizePitch: true }), 'top-right');
   map.setCenterClampedToGround(false);
@@ -139,10 +139,11 @@ function applyImageryTone() {
     };
   }
   if (isRecapFilm()) {
-    map.setPaintProperty('imagery', 'raster-saturation', -0.86);
-    map.setPaintProperty('imagery', 'raster-contrast', 0.22);
+    // Afternoon satellite look: brightness 0.78, saturation 0.85 (-0.15), contrast 1.05 (+0.05)
+    map.setPaintProperty('imagery', 'raster-saturation', -0.15);
+    map.setPaintProperty('imagery', 'raster-contrast', 0.05);
     map.setPaintProperty('imagery', 'raster-brightness-min', 0);
-    map.setPaintProperty('imagery', 'raster-brightness-max', 0.36);
+    map.setPaintProperty('imagery', 'raster-brightness-max', 0.78);
   } else {
     map.setPaintProperty('imagery', 'raster-saturation', savedImagery.sat);
     map.setPaintProperty('imagery', 'raster-contrast', savedImagery.con);
@@ -488,7 +489,7 @@ export async function settle(cap, onFrame) {
 /* ---- prefetch ---- */
 // Warm the HTTP cache with the tiles a camera will need, so playback never
 // waits on the network. Returns when the batch is in or `cap` ms have passed.
-const fetched = new Set();
+const fetched = createLruCache(150);
 let templates = null;
 async function tileSources() {
   if (templates?.style === S.settings.style && templates.terrain === S.settings.terrain && templates.ratio === ratio) return templates.list;
@@ -510,7 +511,7 @@ export async function prefetch(cams, cap = 2500) {
     setCam(cam);
     for (const src of sources) for (const { canonical: { x, y, z } } of map.coveringTiles({ tileSize: src.size, minzoom: 0, maxzoom: src.max, roundZoom: src.round, calculateTileZoom: map.getSource(src.id)?.calculateTileZoom })) {
       const url = src.urls[(x + y) % src.urls.length].replace('{z}', z).replace('{x}', x).replace('{y}', y);
-      if (!fetched.has(url)) { fetched.add(url); urls.push(url); }
+      if (!fetched.has(url)) { fetched.set(url, true); urls.push(url); }
     }
   }
   setCam(here);
