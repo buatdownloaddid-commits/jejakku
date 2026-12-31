@@ -134,6 +134,10 @@
             <label><span data-t="tl_end_month"></span><select id="tl-end-month"></select></label>
           </div>
           <div class="tl-summary num" id="tl-summary"></div>
+          <details class="tl-audit-wrap" open>
+            <summary data-t="tl_audit_title"></summary>
+            <div class="tl-audit num" id="tl-audit"></div>
+          </details>
         </div>
         <button class="link-btn" id="btn-save-file"><i data-i="download"></i><span data-t="export_file"></span></button>
         <p class="hint" data-t="stop_hint"></p>
@@ -228,6 +232,7 @@
       <button id="btn-play" aria-label="Putar"></button>
       <div class="time num"><b id="now">0:00.0</b><span id="total">0:00</span></div>
       <div id="strip" tabindex="0" role="slider" data-t-name="timeline" aria-valuemin="0"><div id="cells"></div><div id="elapsed"></div><div id="ghost" hidden><span id="ghost-label" class="num"></span></div><div id="head"></div><div id="names"></div></div>
+      <button class="btn fs-btn" id="btn-fullscreen" type="button" data-t-title="fullscreen_preview" aria-pressed="false"><i data-i="expand"></i><span data-t="fullscreen_short"></span></button>
     </footer>
   </main>
 </div>

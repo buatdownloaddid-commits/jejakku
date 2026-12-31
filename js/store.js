@@ -4,7 +4,7 @@ import { DEFAULTS, DURATION_DEFAULT, DURATION_MAX, DURATION_MIN, NOTE_MAX, makeS
 import * as db from './db.js';
 import { photoFromBlob, photoFromDataURL } from './photos.js';
 
-export const S = { id: uid(), stops: [], settings: { ...DEFAULTS }, music: null /* { name, blob } */ };
+export const S = { id: uid(), stops: [], settings: { ...DEFAULTS }, music: null /* { name, blob } */, timelineData: null };
 
 /* ---- events ---- */
 const subs = {};
@@ -13,7 +13,7 @@ export const emit = (ev, arg) => { for (const fn of subs[ev] || []) fn(arg); };
 
 /* ---- undo ---- */
 // Snapshots are shallow: stops are copied, photo objects are immutable and shared.
-const snap = () => ({ stops: S.stops.map(s => ({ ...s, photos: [...s.photos] })), settings: { ...S.settings }, music: S.music });
+const snap = () => ({ stops: S.stops.map(s => ({ ...s, photos: [...s.photos] })), settings: { ...S.settings }, music: S.music, timelineData: S.timelineData });
 let past = [], future = [], last = { key: null, t: 0 };
 const LIMIT = 80;
 
@@ -45,10 +45,10 @@ export const canUndo = () => past.length > 0;
 export const canRedo = () => future.length > 0;
 
 /* ---- opening and saving trips ---- */
-export function openTrip({ id = uid(), stops, settings, music = null }, { save = true } = {}) {
+export function openTrip({ id = uid(), stops, settings, music = null, timelineData = null }, { save = true } = {}) {
   flushSave();
   past = []; future = []; last.key = null;
-  Object.assign(S, { id, stops, settings, music });
+  Object.assign(S, { id, stops, settings, music, timelineData });
   try { localStorage.setItem('triptrail:open', id); } catch { /* session only */ }
   emit('change', { what: 'all', fit: true, opened: true });
   if (save) scheduleSave();
@@ -56,6 +56,7 @@ export function openTrip({ id = uid(), stops, settings, music = null }, { save =
 
 const record = () => ({
   id: S.id, name: S.settings.title, updated: Date.now(), settings: { ...S.settings }, music: S.music,
+  timelineData: S.timelineData || null,
   stops: S.stops.map(({ id, photos, ...s }) => ({ ...s, photos: photos.map(p => p.blob) })),
 });
 let dirty = false;
@@ -124,7 +125,7 @@ export async function loadTrip(id, opts) {
     s.photos = (await Promise.all((raw.photos || []).map(b => photoFromBlob(b, { asIs: true }).catch(() => null)))).filter(Boolean);
     stops.push(s);
   }
-  openTrip({ id: rec.id, stops, settings: normalizeSettings(rec.settings), music: rec.music?.blob ? rec.music : null }, opts);
+  openTrip({ id: rec.id, stops, settings: normalizeSettings(rec.settings), music: rec.music?.blob ? rec.music : null, timelineData: rec.timelineData || null }, opts);
   return true;
 }
 

@@ -96,6 +96,7 @@ export const STRINGS = {
   video_style: 'Gaya video',
   vstyle_cinematic: 'Sinematik',
   vstyle_recap: 'Rekap Bulanan',
+  vstyle_journey: 'Perjalanan',
   vstyle_minimal: 'Minimal',
   duration: 'Durasi video',
   duration_unit: 'detik',
@@ -104,6 +105,13 @@ export const STRINGS = {
   recap_monthly: 'Ringkasan per bulan',
   recap_no_month: 'Perjalanan',
   recap_trips: '{n} perjalanan',
+  journey_title: 'Perjalanan {year}',
+  journey_countries: '{n} negara',
+  journey_places: '{n} tempat',
+  fullscreen_preview: 'Pratinjau Layar Penuh',
+  fullscreen_short: 'Layar Penuh',
+  exit_fullscreen: 'Keluar Layar Penuh',
+  tl_audit_title: 'Rincian Audit Data Timeline.json',
 };
 
 export function t(key, vars) {

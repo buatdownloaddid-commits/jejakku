@@ -52,7 +52,7 @@ export const DEFAULTS = Object.freeze({
   music: 'none', volume: 0.8,
 });
 const ENUMS = {
-  style: STYLE_IDS, typeface: ['modern', 'editorial', 'expedition'], videoStyle: ['cinematic', 'recap', 'minimal'],
+  style: STYLE_IDS, typeface: ['modern', 'editorial', 'expedition'], videoStyle: ['cinematic', 'recap', 'journey', 'minimal'],
   camera: ['follow', 'tilt', 'chase', 'overview'], units: ['km', 'mi'],
   aspect: Object.keys(ASPECTS), res: [720, 1080, 2160], fps: [30, 60], format: ['mp4', 'webm'], music: ['none', 'drift', 'golden', 'night', 'summit', 'file'],
 };

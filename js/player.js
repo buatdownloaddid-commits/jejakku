@@ -63,9 +63,10 @@ if (typeof document !== 'undefined') {
 /* ---- the timeline, always available so the dock can show it ---- */
 let elev = [];
 export function plan() {
-  if (S.stops.length < 2) return (P.tl = null);
-  const vis = S.settings.countries || S.settings.stats ? visited(S.stops) : [];
-  P.tl = buildTimeline({ stops: S.stops, legs: legsNow(), settings: S.settings, visited: vis, elev: S.settings.terrain ? elev : [] });
+  if (S.stops.length < 2 && !(S.settings.videoStyle === 'journey' && S.timelineData?.legs?.length)) return (P.tl = null);
+  const visSrc = S.settings.videoStyle === 'journey' && S.timelineData?.uniqueCoords?.length ? S.timelineData.uniqueCoords : S.stops;
+  const vis = S.settings.countries || S.settings.stats ? visited(visSrc) : [];
+  P.tl = buildTimeline({ stops: S.stops, legs: legsNow(), settings: S.settings, visited: vis, elev: S.settings.terrain ? elev : [], timelineData: S.timelineData });
   return P.tl;
 }
 async function measureGround() {
@@ -80,9 +81,9 @@ export function layout(quick = false) {
   const [w, h] = ASPECTS[S.settings.aspect];
   if (area.clientWidth < 2 || area.clientHeight < 2) return;       // a zero-size map cannot be laid out
   if (P.on) {
-    const pad = innerWidth <= 820 ? 0 : 20, aw = area.clientWidth, ah = area.clientHeight, exit = document.getElementById('btn-edit');
+    const pad = innerWidth <= 820 ? 0 : 6, aw = area.clientWidth, ah = area.clientHeight, exit = document.getElementById('btn-edit');
     let k = Math.min((aw - pad * 2) / w, (ah - pad * 2) / h), top = 0;
-    // the way back to editing sits above the picture, never on it
+    // the way back to editing sits above wide frames only if the frame would cover it
     const right = exit.offsetLeft + exit.offsetWidth + 8, below = exit.offsetTop * 2 + exit.offsetHeight;
     if (exit.offsetWidth && (aw - w * k) / 2 < right && (ah - h * k) / 2 < below) { top = below; k = Math.min((aw - pad * 2) / w, (ah - top - pad) / h); }
     const y = top ? Math.max(top + h * k / 2, ah / 2) : ah / 2;
@@ -119,7 +120,7 @@ function space(lng) {
 export function pose(t) {
   const f = frameAt(P.tl, t);
   M.setCam(f.cam);
-  if (S.settings.videoStyle !== 'recap') {
+  if (S.settings.videoStyle !== 'recap' && S.settings.videoStyle !== 'journey') {
     M.setReveal(f.reveal);
     M.setLit(f.lit);
   }
@@ -135,9 +136,10 @@ export function overlay(ctx, f, W, H) {
   });
 }
 function overlayKeyOf(f, W, H) {
-  const kmRounded = f.recap ? Math.round(f.recap.cumulativeKm * 10) : Math.round((f.km || 0) * 10);
+  const kmRounded = f.recap ? Math.round(f.recap.cumulativeKm * 10) : f.journey ? Math.round(f.journey.cumulativeKm * 10) : Math.round((f.km || 0) * 10);
   const mKmRounded = f.recap ? Math.round(f.recap.monthKm * 10) : 0;
-  return `${Math.round(P.t / 16)}|${W}x${H}|${S.settings.style}|${S.settings.videoStyle}|${kmRounded}|${mKmRounded}|${f.recap?.monthIndex ?? -1}|${f.recap?.isClosing ? 1 : 0}`;
+  const subKey = f.recap ? `${f.recap.monthIndex}|${f.recap.isClosing ? 1 : 0}` : f.journey ? `${f.journey.dateLabel}|${f.journey.isClosing ? 1 : 0}` : '';
+  return `${Math.round(P.t / 16)}|${W}x${H}|${S.settings.style}|${S.settings.videoStyle}|${kmRounded}|${mKmRounded}|${subKey}`;
 }
 let painting = false;
 export function paint(force = false) {
@@ -174,7 +176,7 @@ async function prepare(status) {
   await Promise.all([
     traceAll((a, b) => status?.('prep_routes', { a, b })),
     loadCountries(), loadFonts(), measureGround(),
-    preloadIcons([...new Set([...S.stops.map(s => s.mode), 'motorcycle'])], ['#ffffff', '#1d2730', '#211d18']),
+    preloadIcons([...new Set([...S.stops.map(s => s.mode), 'motorcycle', 'motorcycle_top'])], ['#ffffff', '#1d2730', '#111827', '#211d18']),
   ]);
   P.busy = false;
   if (token !== gen) return false;
@@ -182,7 +184,7 @@ async function prepare(status) {
   return !!P.tl;
 }
 function load() {
-  if (S.settings.videoStyle === 'recap') {
+  if (S.settings.videoStyle === 'recap' || S.settings.videoStyle === 'journey') {
     M.guard([]);
     sides = P.tl.stops.map(() => 'right');
     return;
@@ -205,7 +207,27 @@ export async function enter(t = 0, status) {
   emit('player');
   return true;
 }
+export function isFullscreen() {
+  return typeof document !== 'undefined' && document.body.classList.contains('preview-fs');
+}
+export async function setFullscreen(want, status) {
+  if (typeof document === 'undefined' || P.exporting) return;
+  const on = Boolean(want);
+  if (on && !P.on) {
+    const ok = await enter(0, status);
+    if (!ok) return;
+  }
+  document.body.classList.toggle('preview-fs', on);
+  if (on) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+  }
+  requestAnimationFrame(() => layout());
+  emit('fullscreen', on);
+}
 export function exit() {
+  if (isFullscreen()) setFullscreen(false);
   if (!P.on) return;
   gen++; pause(); dissolve();
   P.on = false; P.busy = false; P.t = 0;
@@ -225,7 +247,7 @@ export function refresh(cut) {
   const was = P.tl.total;
   if (!plan()) return exit();
   P.t = clamp(P.t * P.tl.total / was, 0, P.tl.total);
-  if (cut) { M.setMode(true); layout(); load(); } else if (S.settings.videoStyle !== 'recap') M.guard(labelBoxes(P.tl, sides, S.settings));
+  if (cut) { M.setMode(true); layout(); load(); } else if (S.settings.videoStyle !== 'recap' && S.settings.videoStyle !== 'journey') M.guard(labelBoxes(P.tl, sides, S.settings));
   if (P.playing && Math.abs(P.tl.total - was) > 1 && track) return void rebuild();        // the music has to fit the new length
   paint(true); emit('player');
 }

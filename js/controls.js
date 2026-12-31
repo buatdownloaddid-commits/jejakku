@@ -13,6 +13,7 @@ const ACCENTS = ['#38bdf8', '#2563eb', '#60a5fa', '#22d3ee', '#34d399', '#a78bfa
 const VSTYLE_ICONS = {
   cinematic: '<rect x="4" y="4" width="36" height="20" rx="3" opacity=".35"/><path d="M9 19 C16 19 20 9 33 9" stroke-dasharray="2.5 2.5"/><rect x="8" y="19" width="12" height="2" rx="1" fill="currentColor" stroke="none"/>',
   recap: '<rect x="13" y="2" width="18" height="24" rx="3" opacity=".35"/><rect x="16" y="5" width="12" height="5" rx="1.5" fill="currentColor" stroke="none"/><path d="M16 17 C19 14 23 19 28 13"/>',
+  journey: '<rect x="13" y="2" width="18" height="24" rx="3" opacity=".35"/><path d="M16 17 C19 12 24 16 28 10"/><circle cx="16" cy="17" r="1.4" fill="currentColor" stroke="none"/><circle cx="28" cy="10" r="1.4" fill="currentColor" stroke="none"/><rect x="17" y="21" width="10" height="3" rx="1.5" fill="currentColor" stroke="none"/>',
   minimal: '<rect x="4" y="4" width="36" height="20" rx="3" opacity=".35"/><path d="M9 18 C17 18 22 9 35 10"/>',
 };
 const CAMS = {
@@ -99,8 +100,8 @@ export function initControls() {
     if (!b) return;
     const k = box.dataset.seg;
     const v = typeof S.settings[k] === 'number' ? +b.dataset.v : b.dataset.v;
-    if (k === 'videoStyle' && v === 'recap' && S.settings.videoStyle !== 'recap') {
-      change(() => { S.settings.videoStyle = 'recap'; S.settings.style = 'satellite'; S.settings.aspect = '9:16'; }, { what: 'look' });
+    if (k === 'videoStyle' && (v === 'recap' || v === 'journey') && S.settings.videoStyle !== v) {
+      change(() => { S.settings.videoStyle = v; S.settings.style = 'satellite'; S.settings.aspect = '9:16'; }, { what: 'look' });
       return;
     }
     set(k, v);

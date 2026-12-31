@@ -17,7 +17,7 @@ export function renderStrip() {
   $('#btn-play').disabled = !tl;
   $('#total').textContent = timecode(tl ? tl.total : 0);
   syncEstimate();
-  if (!tl) { cells.innerHTML = names.innerHTML = ''; return sync(); }
+  if (!tl || !tl.places?.length) { cells.innerHTML = names.innerHTML = ''; return sync(); }
   width = $('#strip').clientWidth;
   const pct = v => (v / tl.total * 100).toFixed(3), cell = (a, b, cls, html = '', style = '', link = '') => `<div class="cell ${cls}" ${link} style="left:${pct(a)}%;width:${pct(b - a)}%;${style}">${html}</div>`;
   const px = (a, b) => (b - a) / tl.total * width;
@@ -25,7 +25,7 @@ export function renderStrip() {
   tl.places.forEach((p, i) => {
     const end = tl.captions[i]?.start ?? p.end, photo = S.stops[p.stop]?.photos[0];
     html += cell(p.start, end, 'stop-cell', '', photo ? `background-image:url(${photo.url})` : '', `data-stop="${S.stops[p.stop]?.id}"`);
-    const c = tl.captions[i]; if (!c) return;
+    const c = tl.captions[i]; if (!c || !tl.legs[c.leg] || !tl.places[i + 1]) return;
     const leg = tl.legs[c.leg], next = tl.places[i + 1].start, room = px(c.start, next), d = distance(leg.km, S.settings.units);
     html += cell(c.start, next, 'leg-cell', (room > 22 ? svgIcon(leg.mode) : '') + (room > 86 ? `<small>${d.n} ${d.u}</small>` : ''), '', `data-leg="${S.stops[tl.places[i + 1].stop]?.id}"`);
   });
@@ -58,12 +58,14 @@ export function jump(dir) {
 }
 // what is on screen at `ms`, in words
 function describe(ms) {
-  const tl = P.tl; let i = -1;
+  const tl = P.tl;
+  if (!tl?.places?.length) return '';
+  let i = -1;
   tl.places.forEach((p, k) => { if (ms >= p.start) i = k; });
   const name = k => S.stops[tl.places[k]?.stop]?.name.split(',')[0] || '';
   if (i < 0) return t('opening');
   const c = tl.captions[i];
-  if (c && ms >= c.start) return t('on_the_way', { mode: t('m_' + tl.legs[c.leg].mode), name: name(i + 1) });
+  if (c && tl.legs[c.leg] && tl.places[i + 1] && ms >= c.start) return t('on_the_way', { mode: t('m_' + tl.legs[c.leg].mode), name: name(i + 1) });
   return !c && ms > tl.places[i].end ? t('closing') : name(i);
 }
 export function initDock() {

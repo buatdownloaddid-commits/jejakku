@@ -10,7 +10,7 @@ import { distance } from './scene.js';
 import { svgIcon } from './icons.js';
 import { t } from './strings.js';
 import { openMenu, status, toast } from './menu.js';
-import { INDONESIAN_MONTHS, TimelineError, buildTimelineStops, clusterPhotos, isGoogleTimelineJSON, parseGPX, parseGoogleTimeline, parseKML, readExif } from './importers.js';
+import { INDONESIAN_MONTHS, TimelineError, buildTimelineStops, clusterPhotos, formatTimelineAudit, isGoogleTimelineJSON, parseGPX, parseGoogleTimeline, parseKML, readExif } from './importers.js';
 import { photoFromBlob, toDataURL } from './photos.js';
 import { fileSlug, downloadBlob } from './util.js';
 import * as places from './places.js';
@@ -344,6 +344,25 @@ function renderTimelineSummary({ pointsRead, stopCount, totalKm }) {
     `<div><b>${formatKm(totalKm)} km</b><span>${esc(t('tl_distance'))}</span></div>`;
 }
 
+function renderTimelineAudit(audit, year) {
+  const el = $('#tl-audit');
+  if (!el) return;
+  const formatted = formatTimelineAudit(audit, year);
+  if (!formatted) { el.innerHTML = ''; return; }
+  const sc = audit.segmentCounts || {};
+  const dropped = audit.dropped || {};
+  const fmtInt = n => Math.round(n || 0).toLocaleString('id-ID');
+  const rows = [
+    ['semanticSegments', `${fmtInt(audit.totalSemanticSegments)} (visit ${fmtInt(sc.visit)}, activity ${fmtInt(sc.activity)}, path ${fmtInt(sc.timelinePath)})`],
+    ['Jenis activity', formatted.activityTypes.map(a => `${a.type}: ${fmtInt(a.count)}`).join(' · ') || '-'],
+    ['distanceMeters total', `${fmtInt(audit.allActivityDistanceMeters)} m (${formatKm((audit.allActivityDistanceMeters || 0) / 1000)} km)`],
+    ['Panjang timelinePath', `${formatKm(audit.rawTimelinePathKm)} km (tumpang tindih ${formatKm(audit.overlappingPathKm)} km, unik ${formatKm(audit.uncoveredPathKm)} km)`],
+    ['Disimpan / Dibuang', `${fmtInt(audit.keptSegmentCount)} disimpan (${fmtInt(audit.activityCount)} activity + ${fmtInt(audit.uncoveredLegCount)} path) · dibuang: ${fmtInt(dropped.stationaryCount)} diam, ${fmtInt(dropped.zeroDistanceCount)} nol, ${fmtInt(dropped.outOfYearCount)} luar tahun`],
+    ['Hasil akhir', `${formatKm(audit.finalTotalKm)} km · ${fmtInt(audit.uniquePlaceCount)} tempat unik (radius 500 m)`],
+  ];
+  el.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+}
+
 function rebuildFromTimeline({ initial = false } = {}) {
   if (!importedTimeline) return;
   const year = Number($('#tl-year').value) || importedTimeline.years[0];
@@ -351,15 +370,20 @@ function rebuildFromTimeline({ initial = false } = {}) {
   const endMonth = $('#tl-end-month').value ? Number($('#tl-end-month').value) : null;
   const result = buildTimelineStops(importedTimeline, { year, startMonth, endMonth });
   renderTimelineSummary(result);
-  if (!result.stops.length) {
+  renderTimelineAudit(result.journeyData?.audit, result.year);
+  if (!result.stops.length && !result.journeyData?.legs?.length) {
     toast(t('tl_empty_period'));
     return;
   }
-  const title = t('tl_title', { year: result.year });
+  if (result.journeyData?.audit) {
+    const formatted = formatTimelineAudit(result.journeyData.audit, result.year);
+    if (formatted) console.info(formatted.text);
+  }
+  const title = t('journey_title', { year: result.year });
   const settings = initial
-    ? normalizeSettings({ title, style: 'satellite', aspect: '9:16', videoStyle: 'recap', duration: loadLastDuration() })
+    ? normalizeSettings({ title, style: 'satellite', aspect: '9:16', videoStyle: 'journey', duration: 30 })
     : normalizeSettings({ ...S.settings, title });
-  openTrip({ stops: result.stops, settings });
+  openTrip({ stops: result.stops, settings, timelineData: result.journeyData });
 }
 
 export async function importTimelineText(text, fileName = 'Timeline.json') {

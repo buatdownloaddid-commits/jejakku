@@ -3,10 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as geo from '../js/geo.js';
 import * as model from '../js/model.js';
-import { TimelineError, buildTimelineStops, clusterPhotos, parseGoogleTimeline, parseTimelineLatLng, readExif } from '../js/importers.js';
+import { TimelineError, buildTimelineStops, clusterPhotos, formatTimelineAudit, parseGoogleTimeline, parseTimelineLatLng, readExif } from '../js/importers.js';
 import { toHSV, toHex } from '../js/color.js';
 import { rankPlaces } from '../js/places.js';
-import { labelSides } from '../js/scene.js';
+import { labelSides, simplifySegments } from '../js/scene.js';
 import { STRINGS, t } from '../js/strings.js';
 import { balanceLines, wrapLines } from '../js/text.js';
 import { fileSlug, formatDurationId, timecode, titleFromFile } from '../js/util.js';
@@ -151,7 +151,7 @@ test('countries: inland, harbour and open-sea points', async () => {
   assert.equal(c.isInland(112.7521, -7.2575), false);  // Surabaya (port)
 });
 
-const { buildTimeline, frameAt, chapterTimes, parseStopMonth, RECAP_MONTH_COLORS, RECAP_CAM_LIMITS, CINEMATIC_CAM_LIMITS } = await import('../js/timeline.js');
+const { buildTimeline, frameAt, chapterTimes, parseStopMonth, RECAP_MONTH_COLORS, RECAP_CAM_LIMITS, JOURNEY_CAM_LIMITS, CINEMATIC_CAM_LIMITS } = await import('../js/timeline.js');
 const demo = over => {
   const st = [['Lisbon', -9.14, 38.72], ['Madrid', -3.7, 40.42], ['Tokyo', 139.77, 35.68], ['LA', -118.24, 34.05]].map(([name, lng, lat], i) => model.makeStop({ name, lng, lat, mode: i > 1 ? 'plane' : 'car' }));
   st[1].note = 'A note'; st[2].photos = [{}, {}, {}];
@@ -319,7 +319,7 @@ test('Google Timeline parser extracts segments, filters jitter, clusters, and na
   assert.equal(res2026.stops[1].name, 'Januari 2026');
   assert.equal(res2026.stops[1].mode, 'train');
   assert.equal(res2026.stops[2].name, 'Candi Borobudur');
-  near(res2026.totalKm, 118.5, 0.1);
+  near(res2026.totalKm, 118.7, 0.1);
 
   const febOnly = buildTimelineStops(parsed, { year: 2026, startMonth: 2, endMonth: 2 });
   assert.equal(febOnly.stopCount, 1);
@@ -637,6 +637,295 @@ test('createLruCache bounds size and evicts least-recently-used entry', async ()
   assert.equal(cache.has('c'), true);
   assert.equal(cache.has('d'), true);
 });
+
+test('Perjalanan style: lossless Timeline.json audit, real timelinePath, calendar progression, 2-pill 2s cooldown, camera caps, and 3s closing hold', () => {
+  assert.equal(model.normalizeSettings({ videoStyle: 'journey' }).videoStyle, 'journey');
+  assert.equal(JOURNEY_CAM_LIMITS.maxZoomPerSec, 0.10);
+  assert.equal(JOURNEY_CAM_LIMITS.maxPanFracPerSec, 0.02);
+
+  // Synthetic Timeline.json mixing: STILL (ignored), short <1km walking trip (kept!),
+  // motorcycle with real timelinePath (no double count), flying without path (straight),
+  // uncovered standalone timelinePath (> 0.35km, added!), and repeated same-day/cross-day visits.
+  const tlJson = {
+    semanticSegments: [
+      {
+        startTime: '2026-01-01T07:00:00.000+07:00',
+        endTime: '2026-01-01T07:30:00.000+07:00',
+        activity: {
+          start: { latLng: '-6.9667°, 110.4167°' },
+          end: { latLng: '-6.9670°, 110.4170°' },
+          distanceMeters: 9000,
+          topCandidate: { type: 'STILL' }, // MUST be ignored
+        },
+      },
+      {
+        startTime: '2026-01-02T08:00:00.000+07:00',
+        endTime: '2026-01-02T08:10:00.000+07:00',
+        activity: {
+          start: { latLng: '-6.9667°, 110.4167°' },
+          end: { latLng: '-6.9700°, 110.4190°' },
+          distanceMeters: 420, // < 1 km daily trip — MUST be counted!
+          topCandidate: { type: 'WALKING' },
+        },
+      },
+      {
+        startTime: '2026-01-02T09:00:00.000+07:00',
+        endTime: '2026-01-02T11:00:00.000+07:00',
+        activity: {
+          start: { latLng: '-6.9700°, 110.4190°' },
+          end: { latLng: '-7.7956°, 110.3695°' },
+          distanceMeters: 118000,
+          topCandidate: { type: 'MOTORCYCLING' },
+        },
+      },
+      {
+        // Overlapping timelinePath inside the motorcycle activity span: must provide curved geometry WITHOUT double-counting km
+        startTime: '2026-01-02T09:00:00.000+07:00',
+        endTime: '2026-01-02T11:00:00.000+07:00',
+        timelinePath: [
+          { point: '-6.9700°, 110.4190°', time: '2026-01-02T09:00:00.000+07:00' },
+          { point: '-7.2500°, 110.4000°', time: '2026-01-02T09:45:00.000+07:00' },
+          { point: '-7.5000°, 110.2200°', time: '2026-01-02T10:20:00.000+07:00' },
+          { point: '-7.7956°, 110.3695°', time: '2026-01-02T11:00:00.000+07:00' },
+        ],
+      },
+      {
+        startTime: '2026-01-02T11:05:00.000+07:00',
+        endTime: '2026-01-02T13:00:00.000+07:00',
+        visit: { topCandidate: { placeName: 'Malioboro', placeLocation: { latLng: '-7.7926°, 110.3658°' } } },
+      },
+      {
+        startTime: '2026-05-10T10:00:00.000+07:00',
+        endTime: '2026-05-10T11:30:00.000+07:00',
+        timelinePath: [
+          // Uncovered by any activity -> MUST add uncovered km
+          { point: '-7.7956°, 110.3695°', time: '2026-05-10T10:00:00.000+07:00' },
+          { point: '-7.5755°, 110.8243°', time: '2026-05-10T11:30:00.000+07:00' },
+        ],
+      },
+      {
+        startTime: '2026-05-10T11:35:00.000+07:00',
+        endTime: '2026-05-10T12:30:00.000+07:00',
+        visit: { topCandidate: { placeName: 'Keraton Solo', placeLocation: { latLng: '-7.5775°, 110.8278°' } } },
+      },
+      {
+        startTime: '2026-08-18T14:00:00.000+07:00',
+        endTime: '2026-08-18T15:30:00.000+07:00',
+        activity: {
+          start: { latLng: '-7.5755°, 110.8243°' },
+          end: { latLng: '-8.6705°, 115.2126°' },
+          distanceMeters: 495000,
+          topCandidate: { type: 'FLYING' },
+        },
+      },
+      {
+        startTime: '2026-08-18T15:40:00.000+07:00',
+        endTime: '2026-08-18T18:00:00.000+07:00',
+        visit: { topCandidate: { placeName: 'Denpasar', placeLocation: { latLng: '-8.6705°, 115.2126°' } } },
+      },
+    ],
+  };
+
+  const parsed = parseGoogleTimeline(JSON.stringify(tlJson));
+  const res = buildTimelineStops(parsed, { year: 2026 });
+  const audit = res.journeyData.audit;
+  assert.equal(audit.activityCount, 3, 'WALKING (<1km), MOTORCYCLING, FLYING kept; STILL excluded');
+  near(audit.activityTotalKm, 0.42 + 118 + 495, 0.01);
+  assert.ok(audit.uncoveredPathKm > 50 && audit.uncoveredPathKm < 65, 'standalone May timelinePath added without double counting');
+  near(audit.finalTotalKm, audit.activityTotalKm + audit.uncoveredPathKm, 1e-6);
+
+  const motoLeg = res.journeyData.legs.find(l => l.mode === 'motorcycle');
+  assert.equal(motoLeg.hasRealPath, true);
+  assert.ok(motoLeg.coords.length >= 4, 'motorcycle leg preserves real timelinePath points');
+  const flightLeg = res.journeyData.legs.find(l => l.mode === 'plane');
+  assert.equal(flightLeg.hasRealPath, false);
+  assert.equal(flightLeg.coords.length, 2, 'activity without timelinePath falls back to straight start->end');
+
+  const tl = buildTimeline({
+    stops: res.stops,
+    legs: res.stops.slice(1).map((to, i) => ({ coords: [[res.stops[i].lng, res.stops[i].lat], [to.lng, to.lat]], km: 10, mode: to.mode })),
+    settings: model.normalizeSettings({ title: 'Perjalanan 2026', duration: 30, aspect: '9:16', videoStyle: 'journey' }),
+    visited: [{ id: 360, name: 'Indonesia' }],
+    timelineData: res.journeyData,
+  });
+
+  near(tl.total, 30_000, 0.5);
+  assert.equal(tl.closingMs, 3000);
+  assert.equal(tl.journey.periodLabel, '1 Jan - 31 Des 2026');
+  assert.equal(tl.journey.countryCount, 1);
+  assert.equal(tl.journey.uniquePlaceCount, 3);
+
+  // Camera speed limits, monotonic km & dots, max 2 place pills, and steady final 1.5s closing hold
+  const w = tl.size[0], dt = 0.2;
+  let prevCam = frameAt(tl, 0).cam;
+  let prevKm = 0, prevDots = 0;
+  const lastSeenPill = new Map();
+  for (let ms = dt * 1000; ms <= tl.total; ms += dt * 1000) {
+    const f = frameAt(tl, ms);
+    const c = f.cam;
+    const dz = Math.abs(c.zoom - prevCam.zoom);
+    const px = Math.hypot(geo.shortestDelta(prevCam.center[0], c.center[0]) / 360, geo.mercY(prevCam.center[1]) - geo.mercY(c.center[1])) * 512 * 2 ** prevCam.zoom;
+    assert.ok(dz <= JOURNEY_CAM_LIMITS.maxZoomPerSec * dt + 1e-4, `journey zoom too fast @${ms}: ${dz}`);
+    assert.ok(px <= JOURNEY_CAM_LIMITS.maxPanFracPerSec * w * dt + 0.15, `journey pan too fast @${ms}: ${px}`);
+    assert.equal(c.pitch, 0);
+    assert.equal(c.bearing, 0);
+    assert.ok(f.journey.cumulativeKm >= prevKm - 1e-6);
+    assert.ok(f.journey.visibleDots.length >= prevDots);
+    assert.ok(f.journey.placePills.length <= 2, 'at most 2 place pills simultaneously');
+    prevCam = c;
+    prevKm = f.journey.cumulativeKm;
+    prevDots = f.journey.visibleDots.length;
+    for (const p of f.journey.placePills) lastSeenPill.set(p.name, ms);
+  }
+
+  // Verify same-name 2000ms cooldown on pillSchedule
+  const byName = new Map();
+  for (const p of tl.journey.pillSchedule) {
+    const key = p.name.toLowerCase();
+    const prev = byName.get(key);
+    if (prev !== undefined) assert.ok(p.start - prev >= 2000, `pill "${p.name}" repeated too soon: ${p.start - prev}ms`);
+    byName.set(key, p.start);
+  }
+
+  // Closing hold check: slide finishes by t = 28500ms, final 1500ms completely steady
+  const fHoldStart = frameAt(tl, tl.total - 1500);
+  const fEnd = frameAt(tl, tl.total);
+  assert.equal(fHoldStart.journey.isClosing, true);
+  assert.equal(fHoldStart.journey.closingSlide, 1);
+  assert.equal(fEnd.journey.isClosing, true);
+  assert.equal(fEnd.journey.closingSlide, 1);
+  assert.equal(fEnd.journey.bottomFadeOut, 0);
+  near(fEnd.journey.cumulativeKm, audit.finalTotalKm, 1e-6);
+
+  // Scrubber compatibility even when no stop has a named label pill (empty pillSchedule)
+  assert.equal(tl.places.length, res.stops.length);
+  assert.equal(tl.captions.length, Math.max(0, res.stops.length - 1));
+  tl.places.forEach((p, idx) => {
+    assert.equal(p.stop, idx);
+    assert.ok(Number.isFinite(p.start) && Number.isFinite(p.end) && p.end >= p.start);
+  });
+  const unnamedStops = res.stops.slice(0, 2).map(s => ({ ...s, name: '', date: '' }));
+  const tlUnnamed = buildTimeline({
+    stops: unnamedStops,
+    legs: [{ coords: [[unnamedStops[0].lng, unnamedStops[0].lat], [unnamedStops[1].lng, unnamedStops[1].lat]], km: 12, mode: 'motorcycle' }],
+    settings: model.normalizeSettings({ title: 'Perjalanan 2026', duration: 30, aspect: '9:16', videoStyle: 'journey' }),
+  });
+  assert.equal(tlUnnamed.journey.pillSchedule.length, 0);
+  assert.equal(tlUnnamed.places.length, 2);
+  assert.equal(tlUnnamed.captions.length, 1);
+  assert.equal(tlUnnamed.places[0].stop, 0);
+});
+
+test('Perjalanan segment network keeps short uncovered paths, 500m visit clusters with region fallback, permanent Jan color in Dec, and audit report', () => {
+  const shortAndZeroJson = {
+    semanticSegments: [
+      {
+        startTime: '2026-01-05T07:00:00.000+07:00',
+        endTime: '2026-01-05T07:10:00.000+07:00',
+        activity: {
+          start: { latLng: '-6.9667°, 110.4167°' },
+          end: { latLng: '-6.9667°, 110.4167°' },
+          distanceMeters: 0,
+          topCandidate: { type: 'WALKING' }, // 0m activity MUST be dropped
+        },
+      },
+      {
+        startTime: '2026-01-12T08:00:00.000+07:00',
+        endTime: '2026-01-12T09:00:00.000+07:00',
+        activity: {
+          start: { latLng: '-6.9667°, 110.4167°' },
+          end: { latLng: '-7.2575°, 112.7521°' },
+          distanceMeters: 310000,
+          topCandidate: { type: 'MOTORCYCLING' },
+        },
+      },
+      {
+        // Short ~220m uncovered path in Feb (< 350m old cutoff) MUST be kept!
+        startTime: '2026-02-14T10:00:00.000+07:00',
+        endTime: '2026-02-14T10:05:00.000+07:00',
+        timelinePath: [
+          { point: '-7.2575°, 112.7521°', time: '2026-02-14T10:00:00.000+07:00' },
+          { point: '-7.2595°, 112.7521°', time: '2026-02-14T10:05:00.000+07:00' },
+        ],
+      },
+      {
+        // Unnamed visit near Surabaya -> clustered with 500m second visit and named from nearest region
+        startTime: '2026-02-14T10:10:00.000+07:00',
+        endTime: '2026-02-14T11:00:00.000+07:00',
+        visit: { topCandidate: { placeLocation: { latLng: '-7.2595°, 112.7521°' } } },
+      },
+      {
+        startTime: '2026-03-01T12:00:00.000+07:00',
+        endTime: '2026-03-01T14:00:00.000+07:00',
+        visit: { topCandidate: { placeLocation: { latLng: '-7.2610°, 112.7530°' } } }, // ~195m away -> same 500m cluster!
+      },
+      {
+        startTime: '2026-12-20T09:00:00.000+07:00',
+        endTime: '2026-12-20T12:00:00.000+07:00',
+        activity: {
+          start: { latLng: '-7.2575°, 112.7521°' },
+          end: { latLng: '-8.6705°, 115.2126°' },
+          distanceMeters: 415000,
+          topCandidate: { type: 'IN_PASSENGER_VEHICLE' },
+        },
+      },
+    ],
+  };
+
+  const parsed = parseGoogleTimeline(shortAndZeroJson);
+  const res = buildTimelineStops(parsed, { year: 2026 });
+  const a = res.journeyData.audit;
+  assert.equal(a.totalSemanticSegments, 6);
+  assert.equal(a.segmentCounts.visit, 2);
+  assert.equal(a.segmentCounts.activity, 3);
+  assert.equal(a.segmentCounts.timelinePath, 1);
+  assert.equal(a.dropped.zeroDistanceCount, 1);
+  assert.equal(a.uncoveredLegCount, 1, 'short 220m timelinePath kept instead of dropped');
+  assert.equal(a.keptSegmentCount, 3);
+  assert.equal(a.uniquePlaceCount, 1, 'visits within 500m merge into 1 unique place');
+  assert.equal(res.journeyData.uniquePlaces[0].name, 'Surabaya');
+
+  const formatted = formatTimelineAudit(a, 2026);
+  assert.ok(formatted.text.includes('semanticSegments (berkas): 6'));
+  assert.ok(formatted.text.includes('MOTORCYCLING: 1'));
+  assert.ok(formatted.text.includes('Tempat unik (radius 500 m): 1'));
+
+  const tl = buildTimeline({
+    stops: res.stops,
+    legs: res.stops.slice(1).map((to, i) => ({ coords: [[res.stops[i].lng, res.stops[i].lat], [to.lng, to.lat]], km: 10, mode: to.mode })),
+    settings: model.normalizeSettings({ title: 'Perjalanan 2026', duration: 30, aspect: '9:16', videoStyle: 'journey' }),
+    timelineData: res.journeyData,
+  });
+
+  // In December, January's segment MUST keep its original January color (#FF5C8A) and be inactive (cached)
+  const fEnd = frameAt(tl, tl.total - 500);
+  const janSeg = fEnd.journey.drawnSegments.find(s => s.monthIndex === 0);
+  const decSeg = fEnd.journey.drawnSegments.find(s => s.monthIndex === 11);
+  assert.equal(janSeg.color, RECAP_MONTH_COLORS[0]);
+  assert.equal(janSeg.active, false);
+  assert.equal(decSeg.color, RECAP_MONTH_COLORS[11]);
+});
+
+test('simplifySegments never truncates past 175 segments and respects viewport culling', () => {
+  const many = Array.from({ length: 420 }, (_, i) => ({
+    color: RECAP_MONTH_COLORS[i % 12],
+    active: false,
+    coords: Array.from({ length: 12 }, (_, k) => [106 + (i % 20) * 0.1 + k * 0.01, -6.2 - Math.floor(i / 20) * 0.1]),
+  }));
+  const envIn = {
+    W: 540, H: 960, s: 1,
+    project: (lng, lat) => [(lng - 105) * 40, (-5.5 - lat) * 40],
+  };
+  const { list } = simplifySegments(many, 6, 2000, envIn);
+  assert.equal(list.length, 420, 'all 420 visible segments across all 12 months must survive budget allocation');
+
+  // Segment far outside viewport is culled cleanly
+  const offscreen = [{ color: '#fff', active: false, coords: [[0, 0], [1, 1]] }, ...many.slice(0, 5)];
+  const culled = simplifySegments(offscreen, 6, 2000, envIn);
+  assert.equal(culled.list.length, 5);
+});
+
+
 
 
 

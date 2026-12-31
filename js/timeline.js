@@ -8,6 +8,7 @@ import { buildTrail, fitCoords, fromMerc, haversine, mercY, sampleTable, shortes
 
 const RAD = Math.PI / 180;
 export const RECAP_CAM_LIMITS = { maxZoomPerSec: 0.08, maxPanFracPerSec: 0.015, maxPitch: 0, maxBearingPerSec: 0 };
+export const JOURNEY_CAM_LIMITS = { maxZoomPerSec: 0.10, maxPanFracPerSec: 0.02, maxPitch: 0, maxBearingPerSec: 0 };
 export const CINEMATIC_CAM_LIMITS = { maxZoomPerSec: 0.25, maxPanFracPerSec: 0.06, maxPitch: 25, maxBearingPerSec: 22 };
 const CAM_DT = 1 / 30; // 30 Hz deterministic camera simulation step
 
@@ -591,8 +592,554 @@ const readMs = (stop, p) => {
   return n ? clamp(900 + n * 55, 1500, 5200) / Math.sqrt(p) : 0;
 };
 
-export function buildTimeline({ stops, legs, settings, visited = [], elev = [] }) {
+// Perjalanan ("journey"): day-by-day calendar walk (1 Jan .. 31 Des), real timelinePath
+// routes colored per month, constant stop dots, top-down motorcycle with smooth heading,
+// max 2 place pills with 2s same-name cooldown, natural daytime satellite, 3s closing card.
+function buildUnwrappedLeg(rawCoords) {
+  const coords = [];
+  const segLen = [];
+  if (rawCoords?.length) {
+    let acc = 0;
+    let prevLng = rawCoords[0][0];
+    for (let k = 0; k < rawCoords.length; k++) {
+      const lng = k === 0 ? prevLng : prevLng + shortestDelta(prevLng, rawCoords[k][0]);
+      const pt = [lng, rawCoords[k][1]];
+      if (k > 0) acc += haversine(coords[k - 1], pt);
+      coords.push(pt);
+      segLen.push(acc);
+      prevLng = lng;
+    }
+  }
+  return { coords, segLen };
+}
+
+function legBearingAt(leg, u) {
+  const pts = leg.coords;
+  if (!pts || pts.length < 2) return null;
+  const total = leg.segLen?.[leg.segLen.length - 1] || 0;
+  let i0 = 0;
+  if (total > 1e-6 && leg.segLen?.length === pts.length) {
+    const target = clamp(u, 0, 1) * total;
+    let lo = 0, hi = leg.segLen.length - 2;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (leg.segLen[mid + 1] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    i0 = lo;
+  } else {
+    i0 = clamp(Math.floor(clamp(u, 0, 0.9999) * (pts.length - 1)), 0, pts.length - 2);
+  }
+  // Pick a span of at least a few meters so tiny GPS steps do not jitter the bike heading
+  let a = pts[i0], b = pts[i0 + 1];
+  for (let j = i0 + 1; j < pts.length; j++) {
+    b = pts[j];
+    if (haversine(a, b) > 0.025) break;
+  }
+  if (haversine(a, b) < 1e-5 && i0 > 0) a = pts[i0 - 1];
+  const dx = shortestDelta(a[0], b[0]) * Math.cos(((a[1] + b[1]) * 0.5) * RAD);
+  const dy = b[1] - a[1];
+  if (Math.hypot(dx, dy) < 1e-9) return null;
+  // Screen bearing: 0° = North (up), 90° = East (right)
+  return Math.atan2(dx, dy) / RAD;
+}
+
+const GENERIC_MONTH_RE = /^(?:januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+\d{4}$/i;
+
+function buildJourneyTimeline({ stops, legs, settings, visited = [], timelineData = null }) {
+  const [w, h] = ASPECTS[settings.aspect];
+  const trail = buildTrail(legs);
+
+  // Detect year & source legs (prefer lossless Timeline.json data; otherwise synthesize from stops/legs)
+  let year = timelineData?.year || null;
+  let m0 = timelineData?.startMonth || 1;
+  let m1 = timelineData?.endMonth || 12;
+  if (!year) {
+    for (const st of stops) {
+      const pm = parseStopMonth(st);
+      if (pm?.year) { year = pm.year; break; }
+    }
+  }
+  if (!year) {
+    const m = String(settings.title || '').match(/\b((?:19|20)\d{2})\b/);
+    year = m ? Number(m[1]) : 2026;
+  }
+
+  let sourceLegs = [];
+  let sourceStops = [];
+
+  if (timelineData?.legs?.length) {
+    sourceLegs = timelineData.legs.map((l, idx) => {
+      const unwrapped = buildUnwrappedLeg(l.coords);
+      const month = clamp(l.month || 1, 1, 12);
+      const maxDay = new Date(Date.UTC(l.year || year, month, 0)).getUTCDate();
+      const day = clamp(l.day || 1, 1, maxDay);
+      const monthIndex = month - 1;
+      return {
+        index: idx,
+        year: l.year || year,
+        month,
+        day,
+        monthIndex,
+        dateLabel: `${day} ${RECAP_MONTH_ABBR[monthIndex]}`,
+        color: RECAP_MONTH_COLORS[monthIndex],
+        km: Math.max(0, l.km || 0),
+        mode: l.mode || 'car',
+        coords: unwrapped.coords,
+        segLen: unwrapped.segLen,
+        startMsRaw: l.startMs || 0,
+        endMsRaw: l.endMs || l.startMs || 0,
+      };
+    });
+    sourceStops = (timelineData.stopEvents || []).map(ev => ({ ...ev }));
+  } else {
+    // Fallback synthesis for manual / sample / GPX / KML trips
+    const parsedStops = stops.map(s => parseStopMonth(s));
+    const totalS = Math.max(1, legs.length);
+    sourceLegs = legs.map((l, i) => {
+      const pm = parsedStops[i + 1] || parsedStops[i];
+      const month = pm?.month || Math.min(12, Math.max(1, Math.floor((i / totalS) * 12) + 1));
+      const dayMatch = String(stops[i + 1]?.date || stops[i]?.date || '').match(/\b(\d{1,2})\b/);
+      const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const day = dayMatch ? clamp(Number(dayMatch[1]), 1, maxDay) : Math.min(maxDay, 1 + ((i * 5) % maxDay));
+      const monthIndex = month - 1;
+      const unwrapped = buildUnwrappedLeg(l.coords);
+      return {
+        index: i,
+        year,
+        month,
+        day,
+        monthIndex,
+        dateLabel: `${day} ${RECAP_MONTH_ABBR[monthIndex]}`,
+        color: RECAP_MONTH_COLORS[monthIndex],
+        km: Math.max(0, l.km || 0),
+        mode: l.mode || 'car',
+        coords: unwrapped.coords,
+        segLen: unwrapped.segLen,
+        startMsRaw: i * 1000,
+        endMsRaw: (i + 1) * 1000,
+      };
+    });
+    sourceStops = stops.map((st, i) => {
+      const pm = parsedStops[i];
+      const month = pm?.month || (i === 0 ? (sourceLegs[0]?.month || 1) : (sourceLegs[i - 1]?.month || 1));
+      const dayMatch = String(st.date || '').match(/\b(\d{1,2})\b/);
+      const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const day = dayMatch ? clamp(Number(dayMatch[1]), 1, maxDay) : Math.min(maxDay, 1 + ((i * 5) % maxDay));
+      return {
+        lng: st.lng,
+        lat: st.lat,
+        ms: i * 1000,
+        year,
+        month,
+        day,
+        monthIndex: month - 1,
+        name: st.name.split(',')[0].trim(),
+      };
+    });
+  }
+
+  sourceLegs.sort((a, b) => a.startMsRaw - b.startMsRaw || a.endMsRaw - b.endMsRaw || a.index - b.index);
+
+  // Custom duration (default 30s on Timeline import), closing = last 3s (1.5s slide + 1.5s hold)
+  const targetSec = Number.isFinite(settings.duration) ? clamp(Math.round(settings.duration), 10, 300) : 30;
+  const totalMs = targetSec * 1000;
+  const closingMs = Math.min(3000, totalMs * 0.3);
+  const activeMs = Math.max(1000, totalMs - closingMs);
+
+  // Chronological segment playback: duration allocated strictly proportional to segment distance
+  const journeyLegs = sourceLegs;
+  const rawKmSum = journeyLegs.reduce((sum, l) => sum + l.km, 0);
+  const avgKm = journeyLegs.length ? rawKmSum / journeyLegs.length : 1;
+  const baseFloor = Math.max(0.015, avgKm * 0.04);
+  const segWeights = journeyLegs.map(l => l.km + baseFloor);
+  const sumWeights = segWeights.reduce((a, b) => a + b, 0) || 1;
+
+  let curMs = 0;
+  let runningKm = 0;
+  for (let i = 0; i < journeyLegs.length; i++) {
+    const l = journeyLegs[i];
+    const dur = activeMs * (segWeights[i] / sumWeights);
+    l.startMs = curMs;
+    l.endMs = i === journeyLegs.length - 1 ? activeMs : curMs + dur;
+    l.cumKmBefore = runningKm;
+    runningKm += l.km;
+    curMs = l.endMs;
+  }
+
+  // Map raw timeline timestamp -> playback time ms for accurate visit dot & place pill timing
+  const mapRawToPlayback = rawMs => {
+    if (!journeyLegs.length) return 0;
+    if (rawMs <= journeyLegs[0].startMsRaw) return 0;
+    for (let i = 0; i < journeyLegs.length; i++) {
+      const l = journeyLegs[i];
+      if (rawMs <= l.endMsRaw) {
+        if (rawMs <= l.startMsRaw) return l.startMs;
+        const span = Math.max(1, l.endMsRaw - l.startMsRaw);
+        const u = clamp((rawMs - l.startMsRaw) / span, 0, 1);
+        return l.startMs + u * (l.endMs - l.startMs);
+      }
+      if (i + 1 < journeyLegs.length && rawMs < journeyLegs[i + 1].startMsRaw) {
+        return l.endMs;
+      }
+    }
+    return activeMs;
+  };
+
+  // Permanent white stop dots from 500m-clustered visits
+  const dotSources = timelineData?.uniquePlaces?.length
+    ? timelineData.uniquePlaces
+    : sourceStops.map(s => ({ lng: s.lng, lat: s.lat, firstMs: s.ms, monthIndex: s.monthIndex, name: s.name }));
+  const stopDots = dotSources.map(p => ({
+    lng: p.lng,
+    lat: p.lat,
+    monthIndex: clamp(p.monthIndex || 0, 0, 11),
+    color: '#ffffff',
+    firstMs: clamp(mapRawToPlayback(p.firstMs ?? p.ms ?? 0), 0, activeMs - 10),
+    name: p.name || '',
+  })).sort((a, b) => a.firstMs - b.firstMs);
+
+  // Place label pills on visit arrival: fade ~1.2s, max 2 simultaneously, 2000ms same-name cooldown
+  const pillDur = clamp(activeMs * 0.055, 1150, 1650);
+  const labelCandidates = [];
+  for (const st of sourceStops) {
+    if (!st.name || GENERIC_MONTH_RE.test(st.name)) continue;
+    const ms = mapRawToPlayback(st.ms ?? 0);
+    labelCandidates.push({ name: st.name, lng: st.lng, lat: st.lat, ms });
+  }
+  labelCandidates.sort((a, b) => a.ms - b.ms);
+
+  const pillSchedule = [];
+  const lastByName = new Map();
+  const activeEnds = [];
+  for (const cand of labelCandidates) {
+    if (cand.ms >= activeMs - 150) break;
+    const key = cand.name.trim().toLowerCase();
+    const prevAt = lastByName.get(key);
+    if (prevAt !== undefined && cand.ms - prevAt < 2000) continue;
+    for (let k = activeEnds.length - 1; k >= 0; k--) {
+      if (activeEnds[k] <= cand.ms) activeEnds.splice(k, 1);
+    }
+    if (activeEnds.length >= 2) continue;
+    const end = Math.min(activeMs - 40, cand.ms + pillDur);
+    if (end - cand.ms < 450) continue;
+    lastByName.set(key, cand.ms);
+    activeEnds.push(end);
+    pillSchedule.push({ name: cand.name, lng: cand.lng, lat: cand.lat, start: cand.ms, end });
+  }
+
+  // Total distance & stats
+  const totalKm = timelineData?.audit?.finalTotalKm ?? runningKm;
+  const uniquePlaceCount = timelineData?.uniquePlaceCount ?? dotSources.length;
+  const countryCount = visited.length || 1;
+  const lastDayOfEndMonth = new Date(Date.UTC(year, m1, 0)).getUTCDate();
+  const periodLabel = `1 ${RECAP_MONTH_ABBR[m0 - 1]} - ${lastDayOfEndMonth} ${RECAP_MONTH_ABBR[m1 - 1]} ${year}`;
+  const startDateLabel = journeyLegs[0]?.dateLabel || `1 ${RECAP_MONTH_ABBR[m0 - 1]}`;
+  const endDateLabel = journeyLegs[journeyLegs.length - 1]?.dateLabel || `${lastDayOfEndMonth} ${RECAP_MONTH_ABBR[m1 - 1]}`;
+
+  // Group journey legs by month for metadata
+  const journeyMonths = Array.from({ length: 12 }, (_, idx) => ({
+    index: idx,
+    color: RECAP_MONTH_COLORS[idx],
+    legs: journeyLegs.filter(l => l.monthIndex === idx),
+    startMs: Infinity,
+    endMs: -Infinity,
+  }));
+  for (const l of journeyLegs) {
+    const jm = journeyMonths[l.monthIndex];
+    if (l.startMs < jm.startMs) jm.startMs = l.startMs;
+    if (l.endMs > jm.endMs) jm.endMs = l.endMs;
+  }
+
+  // Camera framing: 14% margin, cumulative bbox + active head, caps 0.10 zoom/s, 2% pan/s, pitch 0, bearing 0
+  const pad14 = { l: w * 0.14, r: w * 0.14, t: h * 0.14, b: h * 0.14 };
+  const allCoords = journeyLegs.flatMap(l => l.coords);
+  if (!allCoords.length && stops.length) stops.forEach(s => allCoords.push([s.lng, s.lat]));
+  if (!allCoords.length) allCoords.push([110.4, -7.0]);
+  const allFit = fitCoords(allCoords, w, h, pad14);
+  const closingZoom = clamp(allFit.zoom, 0.8, 11.4);
+  const closing = { center: allFit.center, zoom: closingZoom, pitch: 0, bearing: 0, elevation: 0 };
+  const maxReachableDz = JOURNEY_CAM_LIMITS.maxZoomPerSec * (activeMs / 1000);
+  const maxStartZoom = clamp(closingZoom + Math.max(0.4, maxReachableDz), 0.8, 11.6);
+
+  const firstLeg = journeyLegs[0];
+  const firstCoords = firstLeg?.coords?.length ? firstLeg.coords : allCoords.slice(0, 2);
+  const firstFit = fitCoords(firstCoords, w, h, pad14);
+  const opening = {
+    center: firstFit.center,
+    zoom: clamp(firstFit.zoom, closingZoom, maxStartZoom),
+    pitch: 0,
+    bearing: 0,
+    elevation: 0,
+  };
+
+  // Precompute cumulative bounding box after each leg for O(1) lookup per step
+  const cumBoxAfterLeg = [];
+  const runBox = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+  for (const l of journeyLegs) {
+    for (const pt of l.coords) bboxAdd(runBox, pt);
+    cumBoxAfterLeg.push({ ...runBox });
+  }
+
+  // Deterministic 30 Hz camera + top-down motorcycle heading tracks
+  const stepCount = Math.max(2, Math.ceil(totalMs / (CAM_DT * 1000)) + 1);
+  const camTrack = [opening];
+  let currCam = opening;
+
+  let initialHeading = 0;
+  if (firstLeg) initialHeading = legBearingAt(firstLeg, 0) ?? 0;
+  const headingTrack = [initialHeading];
+  let currHeading = initialHeading;
+  const kHeadRot = 1 - Math.exp(-CAM_DT / 0.16);
+  const maxDegPerStep = 240 * CAM_DT;
+
+  let legCursor = 0;
+  for (let i = 1; i < stepCount; i++) {
+    const ms = Math.min(totalMs, i * CAM_DT * 1000);
+    let targetCam = closing;
+    let targetBearing = currHeading;
+
+    if (ms < activeMs && journeyLegs.length) {
+      while (legCursor < journeyLegs.length && journeyLegs[legCursor].endMs <= ms) legCursor++;
+      const box = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+      if (legCursor > 0) Object.assign(box, cumBoxAfterLeg[legCursor - 1]);
+
+      const activeLeg = legCursor < journeyLegs.length && ms >= journeyLegs[legCursor].startMs
+        ? journeyLegs[legCursor]
+        : null;
+      if (activeLeg) {
+        const uLeg = clamp((ms - activeLeg.startMs) / Math.max(1e-3, activeLeg.endMs - activeLeg.startMs), 0, 1);
+        const sliced = sliceLegCoords(activeLeg, uLeg);
+        for (const pt of sliced.coords) bboxAdd(box, pt);
+        if (sliced.head) bboxAdd(box, sliced.head);
+        const b = legBearingAt(activeLeg, uLeg);
+        if (b !== null) targetBearing = b;
+      } else if (legCursor < journeyLegs.length && legCursor === 0 && firstLeg?.coords?.length) {
+        bboxAdd(box, firstLeg.coords[0]);
+      }
+
+      if (Number.isFinite(box.minX)) {
+        const f = fitCoords(bboxCorners(box), w, h, pad14);
+        targetCam = {
+          center: f.center,
+          zoom: clamp(f.zoom, closingZoom, maxStartZoom),
+          pitch: 0,
+          bearing: 0,
+          elevation: 0,
+        };
+      } else {
+        targetCam = opening;
+      }
+    }
+
+    currCam = stepCamera(currCam, targetCam, CAM_DT, w, JOURNEY_CAM_LIMITS, { zoom: 2.0, center: 1.8, angle: 1.0 });
+    camTrack.push(currCam);
+
+    const dHead = shortestDelta(currHeading, targetBearing);
+    currHeading += clamp(dHead * kHeadRot, -maxDegPerStep, maxDegPerStep);
+    headingTrack.push(currHeading);
+  }
+
+  // Compatible segs/places/captions/reachedAt for scrubber, dock strip, & chapterTimes
+  const segs = [
+    ...journeyLegs.map((l, idx) => ({ type: 'travel', start: l.startMs, end: l.endMs, leg: idx })),
+    { type: 'end', start: activeMs, end: totalMs },
+  ];
+  const captions = [];
+  const places = [];
+  if (stops.length >= 2 && legs.length >= 1) {
+    let curCap = 0;
+    const weights = legs.map(l => 0.4 + Math.pow(Math.max(l.km || 0, 0.05), 0.75));
+    const sumW = weights.reduce((a, b) => a + b, 0) || 1;
+    for (let i = 0; i < legs.length; i++) {
+      const dur = activeMs * (weights[i] / sumW);
+      const lStart = curCap;
+      const lEnd = i === legs.length - 1 ? activeMs : curCap + dur;
+      curCap = lEnd;
+      captions.push({ leg: i, start: lStart, end: lEnd });
+      places.push({ stop: i, start: lStart, end: lEnd });
+    }
+    places.push({ stop: stops.length - 1, start: Math.max(0, activeMs - 10), end: activeMs });
+  } else if (stops.length >= 1) {
+    places.push({ stop: 0, start: 0, end: activeMs });
+  }
+  const reachedAt = [0, ...journeyLegs.map(l => l.endMs)];
+  const kmArr = [0];
+  let kmAcc = 0;
+  for (const l of journeyLegs) { kmAcc += l.km; kmArr.push(kmAcc); }
+  if (kmArr.length) kmArr[kmArr.length - 1] = totalKm;
+
+  return {
+    total: totalMs,
+    closingMs,
+    activeMs,
+    segs,
+    captions,
+    places,
+    reachedAt,
+    trail,
+    legs,
+    stops,
+    overview: closing,
+    opening,
+    closing,
+    wraps: false,
+    cruise: [],
+    globe: false,
+    size: [w, h],
+    km: kmArr,
+    countries: visited,
+    stats: true,
+    titled: false,
+    videoStyle: 'journey',
+    months: [],
+    camTrack,
+    headingTrack,
+    camDt: CAM_DT,
+    journey: {
+      year,
+      legs: journeyLegs,
+      months: journeyMonths,
+      stopDots,
+      pillSchedule,
+      totalKm,
+      countryCount,
+      uniquePlaceCount,
+      periodLabel,
+      startDateLabel,
+      endDateLabel,
+    },
+  };
+}
+
+function sampleHeadingTrack(track, dt, ms) {
+  if (!track?.length) return 0;
+  const idx = clamp(ms / (dt * 1000), 0, track.length - 1);
+  const i0 = Math.floor(idx), i1 = Math.min(track.length - 1, i0 + 1), f = idx - i0;
+  if (i0 === i1 || f < 1e-6) return track[i0];
+  return track[i0] + shortestDelta(track[i0], track[i1]) * f;
+}
+
+function journeyFrameAt(tl, ms) {
+  const j = tl.journey;
+  const t = clamp(ms, 0, tl.total);
+  const cam = sampleCamTrack(tl.camTrack, tl.camDt, t);
+  const heading = sampleHeadingTrack(tl.headingTrack, tl.camDt, t);
+  const closingStart = tl.activeMs;
+  const isClosing = t >= closingStart;
+  const closingElapsed = isClosing ? t - closingStart : 0;
+  const slideDur = Math.min(1500, tl.closingMs * 0.5);
+  const closingSlide = isClosing ? easeOutCubic(clamp(closingElapsed / Math.max(1, slideDur), 0, 1)) : 0;
+  const bottomFadeOut = isClosing ? clamp(1 - closingElapsed / 450, 0, 1) : 1;
+
+  // Drawn route segments (each retains its permanent month color forever) & head point + cumulative km
+  const drawnSegments = [];
+  let headPoint = j.legs[0]?.coords?.[0] || (tl.stops[0] ? [tl.stops[0].lng, tl.stops[0].lat] : null);
+  let cumulativeKm = 0;
+  let dateLabel = j.startDateLabel;
+  let monthIndex = j.legs[0]?.monthIndex ?? 0;
+
+  if (isClosing) {
+    cumulativeKm = j.totalKm;
+    dateLabel = j.endDateLabel;
+    monthIndex = j.legs[j.legs.length - 1]?.monthIndex ?? monthIndex;
+    for (const l of j.legs) {
+      drawnSegments.push({ monthIndex: l.monthIndex, color: l.color, coords: l.coords, active: false });
+      if (l.coords.length) headPoint = l.coords[l.coords.length - 1];
+    }
+  } else {
+    for (const l of j.legs) {
+      if (t >= l.endMs) {
+        drawnSegments.push({
+          monthIndex: l.monthIndex,
+          color: l.color,
+          coords: l.coords,
+          active: false,
+        });
+        cumulativeKm += l.km;
+        dateLabel = l.dateLabel;
+        monthIndex = l.monthIndex;
+        if (l.coords.length) headPoint = l.coords[l.coords.length - 1];
+      } else if (t > l.startMs) {
+        const uLeg = clamp((t - l.startMs) / Math.max(1e-3, l.endMs - l.startMs), 0, 1);
+        const sliced = sliceLegCoords(l, uLeg);
+        if (sliced.coords.length >= 2) {
+          drawnSegments.push({
+            monthIndex: l.monthIndex,
+            color: l.color,
+            coords: sliced.coords,
+            active: true,
+          });
+        }
+        if (sliced.head) headPoint = sliced.head;
+        cumulativeKm += l.km * uLeg;
+        dateLabel = l.dateLabel;
+        monthIndex = l.monthIndex;
+      } else {
+        break;
+      }
+    }
+  }
+
+  // Visible permanent white stop dots reached so far
+  const visibleDots = [];
+  for (const dot of j.stopDots) {
+    if (isClosing || t >= dot.firstMs) visibleDots.push(dot);
+    else break;
+  }
+
+  // Active place label pills (at most 2, hidden once closing slides up)
+  const placePills = [];
+  if (!isClosing) {
+    for (const p of j.pillSchedule) {
+      if (t >= p.start && t < p.end) {
+        const a = clamp(Math.min((t - p.start) / 180, (p.end - t) / 220), 0, 1);
+        if (a > 0.01) placePills.push({ name: p.name, lng: p.lng, lat: p.lat, a });
+        if (placePills.length >= 2) break;
+      }
+    }
+  }
+
+  return {
+    t,
+    seg: isClosing ? 'end' : 'travel',
+    cam,
+    reached: tl.stops.length,
+    pop: () => 1,
+    reveal: isClosing ? 1 : clamp(t / Math.max(1, tl.activeMs), 0, 1),
+    km: cumulativeKm,
+    vehicle: null,
+    pulse: null,
+    title: null,
+    note: null,
+    photos: null,
+    stats: isClosing ? { a: closingSlide, k: 1 } : null,
+    credit: 1,
+    lit: [],
+    month: null,
+    journey: {
+      year: j.year,
+      dateLabel,
+      monthIndex,
+      cumulativeKm,
+      drawnSegments,
+      visibleDots,
+      headPoint,
+      heading,
+      placePills,
+      isClosing,
+      closingSlide,
+      bottomFadeOut,
+      countryCount: j.countryCount,
+      uniquePlaceCount: j.uniquePlaceCount,
+      periodLabel: j.periodLabel,
+    },
+  };
+}
+
+export function buildTimeline({ stops, legs, settings, visited = [], elev = [], timelineData = null }) {
   if (settings.videoStyle === 'recap') return buildRecapTimeline({ stops, legs, settings, visited, elev });
+  if (settings.videoStyle === 'journey') return buildJourneyTimeline({ stops, legs, settings, visited, timelineData });
   const [w, h] = ASPECTS[settings.aspect], { camera, globe } = settings;
   // long itineraries move along, so a ten-leg trip is not three times the film
   const p = settings.pace / clamp(Math.sqrt(6 / legs.length), 0.6, 1);
@@ -794,6 +1341,7 @@ const fade = (t, start, end, inMs = 300, outMs = 260) => clamp(Math.min((t - sta
 
 export function frameAt(tl, ms) {
   if (tl.videoStyle === 'recap') return recapFrameAt(tl, ms);
+  if (tl.videoStyle === 'journey') return journeyFrameAt(tl, ms);
   const t = clamp(ms, 0, tl.total - 0.01);
   const seg = tl.segs.find(s => t < s.end) || tl.segs[tl.segs.length - 1];
   const lt = clamp((t - seg.start) / (seg.end - seg.start), 0, 1);

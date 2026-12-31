@@ -61,6 +61,13 @@ export function drawScene(ctx, tl, f, env) {
     return;
   }
 
+  // Perjalanan: natural daytime satellite, waving Indonesian flag, top-down motorcycle,
+  // place pills, bottom date + black km pill, and sliding black closing card.
+  if (vstyle === 'journey' && f.journey) {
+    drawJourneyScene(ctx, tl, f, env);
+    return;
+  }
+
   ctx.save();
   ctx.imageSmoothingQuality = 'high';
   ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
@@ -425,24 +432,70 @@ function drawStats(ctx, tl, st, env, face, m, title, tall) {
 
 const RECAP_FONT = (px, w = 700) => `${w} ${px}px "Bricolage Grotesque","Instrument Sans",system-ui,sans-serif`;
 const MAX_RECAP_PTS = 2000;
-const completedCache = { canvas: null, ctx: null, tl: null, W: 0, H: 0, count: -1, style: '', cam: null, pts: 0, version: '' };
+const completedCache = { canvas: null, ctx: null, tl: null, vstyle: '', W: 0, H: 0, count: -1, style: '', cam: null, pts: 0, version: '' };
 const renderStats = { drawnPts: 0, cacheHit: false };
 export const getRenderStats = () => ({ ...renderStats });
 
-function simplifySegments(segments, zoom, maxTotalPts) {
+const BBOX_CACHE = new WeakMap();
+function coordsBbox(pts) {
+  let b = BBOX_CACHE.get(pts);
+  if (b) return b;
+  let minLng = Infinity, maxLng = -Infinity, minLat = Infinity, maxLat = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const x = pts[i][0], y = pts[i][1];
+    if (x < minLng) minLng = x;
+    if (x > maxLng) maxLng = x;
+    if (y < minLat) minLat = y;
+    if (y > maxLat) maxLat = y;
+  }
+  b = [minLng, minLat, maxLng, maxLat];
+  BBOX_CACHE.set(pts, b);
+  return b;
+}
+
+function segmentInView(pts, env) {
+  if (!env?.project) return true;
+  const [minLng, minLat, maxLng, maxLat] = coordsBbox(pts);
+  const m = 32 * (env.s || 1);
+  const corners = [
+    env.project(minLng, minLat),
+    env.project(maxLng, minLat),
+    env.project(minLng, maxLat),
+    env.project(maxLng, maxLat),
+  ];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = corners[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return maxX >= -m && minX <= env.W + m && maxY >= -m && minY <= env.H + m;
+}
+
+export function simplifySegments(segments, zoom, maxTotalPts, env = null) {
   if (!segments.length) return { list: [], totalPts: 0 };
-  const rawTotal = segments.reduce((sum, seg) => sum + (seg.coords?.length || 0), 0);
-  const perSegBase = rawTotal > maxTotalPts ? Math.max(8, Math.floor(maxTotalPts / segments.length)) : maxTotalPts;
-  const list = [];
-  let used = 0;
+  const visible = [];
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
+    if (seg.coords?.length >= 2 && segmentInView(seg.coords, env)) visible.push(seg);
+  }
+  if (!visible.length) return { list: [], totalPts: 0 };
+
+  const rawTotal = visible.reduce((sum, seg) => sum + seg.coords.length, 0);
+  const perSegBase = rawTotal > maxTotalPts ? Math.max(2, Math.floor(maxTotalPts / visible.length)) : maxTotalPts;
+  const list = [];
+  let used = 0;
+  for (let i = 0; i < visible.length; i++) {
+    const seg = visible[i];
     const pts = seg.coords;
-    if (!pts || pts.length < 2) continue;
-    const remaining = maxTotalPts - used;
-    if (remaining < 2) break;
-    const budget = Math.min(remaining, Math.max(2, perSegBase));
-    const simp = simplifyByZoom(pts, zoom, budget, 1.35);
+    const minLeft = (visible.length - i - 1) * 2;
+    const avail = Math.max(2, maxTotalPts - used - minLeft);
+    const budget = Math.min(avail, Math.max(2, perSegBase));
+    const simp = budget <= 2 || pts.length <= 2
+      ? [pts[0], pts[pts.length - 1]]
+      : simplifyByZoom(pts, zoom, budget, 1.35);
     if (simp.length >= 2) {
       list.push({ color: seg.color, active: seg.active, coords: simp });
       used += simp.length;
@@ -494,24 +547,39 @@ function drawRecapSegmentBatch(ctx, segments, env) {
   return drawnPts;
 }
 
-function ensureCompletedCache(tl, completed, f, env) {
+function ensureCompletedCache(tl, completed, f, env, drawBatch = drawRecapSegmentBatch) {
   const { W, H, s, settings } = env;
+  const vstyle = settings.videoStyle || '';
   const c = f.cam;
-  const canReuse = !env.exporting && completedCache.canvas && completedCache.tl === tl
+  const sameSurface = !env.exporting && completedCache.canvas && completedCache.tl === tl
+    && completedCache.vstyle === vstyle
     && completedCache.W === W && completedCache.H === H
-    && completedCache.count === completed.length
     && completedCache.style === settings.style
     && completedCache.cam
     && Math.abs(completedCache.cam.zoom - c.zoom) <= 0.008
     && Math.abs(completedCache.cam.bearing - c.bearing) <= 0.2
     && Math.abs(completedCache.cam.pitch - c.pitch) <= 0.2;
 
-  if (canReuse) {
+  let sameCam = false;
+  if (sameSurface) {
     const [ox, oy] = env.project(completedCache.cam.center[0], completedCache.cam.center[1]);
     const [nx, ny] = env.project(c.center[0], c.center[1]);
-    if (Math.hypot(nx - ox, ny - oy) <= 0.75 * s) {
-      return true; // cache hit
-    }
+    sameCam = Math.hypot(nx - ox, ny - oy) <= 0.75 * s;
+  }
+
+  if (sameCam && completedCache.count === completed.length) {
+    return true; // exact cache hit
+  }
+
+  const completedBudget = Math.max(Math.floor(MAX_RECAP_PTS * 0.8), completed.length * 2);
+
+  // Incremental append when camera is stable and only new segments finished
+  if (sameCam && completedCache.count > 0 && completed.length > completedCache.count) {
+    const added = completed.slice(completedCache.count);
+    const { list } = simplifySegments(added, c.zoom, Math.max(200, added.length * 8), env);
+    completedCache.pts += drawBatch(completedCache.ctx, list, env);
+    completedCache.count = completed.length;
+    return true;
   }
 
   if (!completedCache.canvas || completedCache.W !== W || completedCache.H !== H) {
@@ -522,10 +590,10 @@ function ensureCompletedCache(tl, completed, f, env) {
   }
   const octx = completedCache.ctx;
   octx.clearRect(0, 0, W, H);
-  const completedBudget = Math.floor(MAX_RECAP_PTS * 0.7);
-  const { list } = simplifySegments(completed, c.zoom, completedBudget);
-  completedCache.pts = drawRecapSegmentBatch(octx, list, env);
+  const { list } = simplifySegments(completed, c.zoom, completedBudget, env);
+  completedCache.pts = drawBatch(octx, list, env);
   completedCache.tl = tl;
+  completedCache.vstyle = vstyle;
   completedCache.W = W;
   completedCache.H = H;
   completedCache.count = completed.length;
@@ -604,8 +672,8 @@ function drawRecapScene(ctx, tl, f, env) {
   if (completed.length && completedCache.canvas) ctx.drawImage(completedCache.canvas, 0, 0);
 
   const completedPts = completed.length ? completedCache.pts : 0;
-  const activeBudget = Math.max(80, MAX_RECAP_PTS - completedPts);
-  const { list: activeSimp } = simplifySegments(active, f.cam.zoom, activeBudget);
+  const activeBudget = Math.max(400, MAX_RECAP_PTS - completedPts);
+  const { list: activeSimp } = simplifySegments(active, f.cam.zoom, activeBudget, env);
   const activePts = drawRecapSegmentBatch(ctx, activeSimp, env);
   renderStats.drawnPts = completedPts + activePts;
   renderStats.cacheHit = hit;
@@ -749,3 +817,411 @@ function drawRecapScene(ctx, tl, f, env) {
   }
   ctx.restore();
 }
+
+/* ---- Perjalanan ("journey"): natural satellite, procedural Indonesian flag,
+   top-down motorcycle, place pills, black km pill, and sliding closing card ---- */
+function drawIndonesianFlag(ctx, x, y, w, h, phase = 0, waveAmp = 1) {
+  const strips = 18;
+  const sw = w / strips;
+  const amp = h * 0.08 * waveAmp;
+  ctx.save();
+  for (let i = 0; i < strips; i++) {
+    const u0 = i / strips;
+    const u1 = (i + 1) / strips;
+    const dy0 = Math.sin(phase - u0 * 4.2) * amp * (0.2 + 0.8 * u0);
+    const dy1 = Math.sin(phase - u1 * 4.2) * amp * (0.2 + 0.8 * u1);
+    const x0 = x + u0 * w;
+    const x1 = x + u1 * w + 0.4;
+    const shade = Math.cos(phase - ((u0 + u1) * 0.5) * 4.2) * 0.08 * waveAmp;
+
+    // Top half: Merah (#DC2626)
+    ctx.beginPath();
+    ctx.moveTo(x0, y + dy0);
+    ctx.lineTo(x1, y + dy1);
+    ctx.lineTo(x1, y + h * 0.5 + dy1);
+    ctx.lineTo(x0, y + h * 0.5 + dy0);
+    ctx.closePath();
+    ctx.fillStyle = '#DC2626';
+    ctx.fill();
+
+    // Bottom half: Putih (#FFFFFF)
+    ctx.beginPath();
+    ctx.moveTo(x0, y + h * 0.5 + dy0);
+    ctx.lineTo(x1, y + h * 0.5 + dy1);
+    ctx.lineTo(x1, y + h + dy1);
+    ctx.lineTo(x0, y + h + dy0);
+    ctx.closePath();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+
+    if (shade > 0.01 || shade < -0.01) {
+      ctx.beginPath();
+      ctx.moveTo(x0, y + dy0);
+      ctx.lineTo(x1, y + dy1);
+      ctx.lineTo(x1, y + h + dy1);
+      ctx.lineTo(x0, y + h + dy0);
+      ctx.closePath();
+      ctx.fillStyle = shade > 0 ? `rgba(255,255,255,${shade})` : `rgba(0,0,0,${-shade * 1.4})`;
+      ctx.fill();
+    }
+  }
+  // Thin outline along waving edges for contrast against bright or dark tiles
+  ctx.beginPath();
+  for (let i = 0; i <= strips; i++) {
+    const u = i / strips;
+    const dy = Math.sin(phase - u * 4.2) * amp * (0.2 + 0.8 * u);
+    if (i === 0) ctx.moveTo(x, y + dy);
+    else ctx.lineTo(x + u * w, y + dy);
+  }
+  for (let i = strips; i >= 0; i--) {
+    const u = i / strips;
+    const dy = Math.sin(phase - u * 4.2) * amp * (0.2 + 0.8 * u);
+    ctx.lineTo(x + u * w, y + h + dy);
+  }
+  ctx.closePath();
+  ctx.lineWidth = Math.max(0.8, w * 0.025);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.28)';
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawJourneySegmentBatch(ctx, segments, env) {
+  const { s } = env;
+  const lineW = 3.0 * s;   // ~6px at 1080×1920
+  const edgeW = 4.2 * s;   // thin subtle contrast rim, zero glow & zero shadowBlur
+  let drawnPts = 0;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const seg of segments) {
+    const pts = seg.coords;
+    if (!pts || pts.length < 2) continue;
+    const projected = [];
+    let lastX = -1e9, lastY = -1e9;
+    for (let i = 0; i < pts.length; i++) {
+      const [x, y] = env.project(pts[i][0], pts[i][1]);
+      if (i === 0 || i === pts.length - 1 || Math.abs(x - lastX) + Math.abs(y - lastY) > 0.75) {
+        projected.push([x, y]);
+        lastX = x;
+        lastY = y;
+      }
+    }
+    if (projected.length < 2) continue;
+    drawnPts += projected.length;
+
+    ctx.beginPath();
+    ctx.moveTo(projected[0][0], projected[0][1]);
+    for (let i = 1; i < projected.length; i++) ctx.lineTo(projected[i][0], projected[i][1]);
+
+    ctx.globalAlpha = 0.22;
+    ctx.strokeStyle = '#05080f';
+    ctx.lineWidth = edgeW;
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.96;
+    ctx.strokeStyle = seg.color;
+    ctx.lineWidth = lineW;
+    ctx.stroke();
+  }
+  ctx.restore();
+  return drawnPts;
+}
+
+function drawJourneyDots(ctx, dots, env) {
+  if (!dots.length) return;
+  const { W, H, s } = env;
+  const outerR = 5.5 * s; // ~22px diameter at 1080×1920
+  const innerR = 3.2 * s;
+  ctx.save();
+  const seen = new Set();
+  for (const dot of dots) {
+    const [x, y] = env.project(dot.lng, dot.lat);
+    if (x < -24 * s || x > W + 24 * s || y < -24 * s || y > H + 24 * s) continue;
+    const pxKey = `${Math.round(x / 3)},${Math.round(y / 3)}`;
+    if (seen.has(pxKey)) continue;
+    seen.add(pxKey);
+
+    ctx.beginPath();
+    ctx.arc(x, y + 0.8 * s, outerR + 0.6 * s, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(x, y, outerR, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 1.1 * s;
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+    ctx.stroke();
+
+    if (dot.color && dot.color.toLowerCase() !== '#ffffff') {
+      ctx.beginPath();
+      ctx.arc(x, y, innerR, 0, Math.PI * 2);
+      ctx.fillStyle = dot.color;
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawJourneyMotorcycle(ctx, headPoint, heading, env) {
+  if (!headPoint) return;
+  const { W, H, s } = env;
+  const [x, y] = env.project(headPoint[0], headPoint[1]);
+  if (x < -60 * s || x > W + 60 * s || y < -60 * s || y > H + 60 * s) return;
+
+  const size = 32 * s; // ~64px at 1080×1920
+  const rot = ((heading || 0) - (env.bearing || 0)) * Math.PI / 180;
+  const o = 1.2 * s;
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+
+  ctx.globalAlpha = 0.28;
+  icon(ctx, 'motorcycle_top', '#111827', 0, 2 * s, size);
+
+  ctx.globalAlpha = 0.88;
+  for (const [dx, dy] of [[-o, 0], [o, 0], [0, -o], [0, o]]) {
+    icon(ctx, 'motorcycle_top', '#111827', dx, dy, size);
+  }
+
+  ctx.globalAlpha = 1;
+  icon(ctx, 'motorcycle_top', '#ffffff', 0, 0, size);
+  ctx.restore();
+}
+
+function drawJourneyPlacePills(ctx, pills, env) {
+  if (!pills.length) return;
+  const { W, H, s } = env;
+  const fs = 20 * s; // ~40px at 1080×1920
+  const padX = 14 * s;
+  const pillH = 34 * s;
+  const placedBoxes = [];
+
+  ctx.save();
+  ctx.font = RECAP_FONT(fs, 700);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (const pill of pills) {
+    const [sx, sy] = env.project(pill.lng, pill.lat);
+    if (sx < -40 * s || sx > W + 40 * s || sy < -40 * s || sy > H + 40 * s) continue;
+    const label = ellipsize(ctx, pill.name, W * 0.68);
+    const tw = ctx.measureText(label).width;
+    const pw = tw + padX * 2;
+    let bx = clamp(sx - pw / 2, 12 * s, W - 12 * s - pw);
+    let by = clamp(sy - 18 * s - pillH, 74 * s, H - 144 * s - pillH);
+
+    // Avoid overlapping a previously placed pill
+    for (const b of placedBoxes) {
+      if (bx < b[2] + 6 * s && bx + pw > b[0] - 6 * s && by < b[3] + 6 * s && by + pillH > b[1] - 6 * s) {
+        const altAbove = b[1] - pillH - 8 * s;
+        by = altAbove >= 74 * s ? altAbove : Math.min(H - 144 * s - pillH, b[3] + 8 * s);
+      }
+    }
+    placedBoxes.push([bx, by, bx + pw, by + pillH]);
+
+    ctx.globalAlpha = pill.a;
+    // Crisp drop card behind pill (no shadowBlur)
+    rounded(ctx, bx, by + 2 * s, pw, pillH, 11 * s);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+    ctx.fill();
+
+    rounded(ctx, bx, by, pw, pillH, 11 * s);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+
+    ctx.fillStyle = '#111827';
+    ctx.fillText(label, bx + pw / 2, by + pillH * 0.53);
+  }
+  ctx.restore();
+}
+
+function journeyDistanceText(km, units) {
+  const v = units === 'mi' ? km * MI : km;
+  return `${Math.round(v).toLocaleString('id-ID')} ${t(units)}`;
+}
+
+function drawJourneyScene(ctx, tl, f, env) {
+  const { W, H, s, settings } = env;
+  const j = f.journey;
+  const cx = W / 2;
+
+  ctx.save();
+  ctx.imageSmoothingQuality = 'high';
+  ctx.textBaseline = 'alphabetic';
+
+  // 1. Month-colored routes (completed months cached offscreen; current active leg redrawn)
+  const completed = [];
+  const active = [];
+  for (const seg of j.drawnSegments) {
+    if (seg.active) active.push(seg);
+    else completed.push(seg);
+  }
+  const hit = completed.length ? ensureCompletedCache(tl, completed, f, env, drawJourneySegmentBatch) : false;
+  if (completed.length && completedCache.canvas) ctx.drawImage(completedCache.canvas, 0, 0);
+
+  const completedPts = completed.length ? completedCache.pts : 0;
+  const { list: activeSimp } = simplifySegments(active, f.cam.zoom, 1200, env);
+  const activePts = drawJourneySegmentBatch(ctx, activeSimp, env);
+  renderStats.drawnPts = completedPts + activePts;
+  renderStats.cacheHit = hit;
+
+  // 2. Permanent stop dots (~22px)
+  drawJourneyDots(ctx, j.visibleDots, env);
+
+  // 3. Top-down motorcycle (~64px)
+  drawJourneyMotorcycle(ctx, j.headPoint, j.heading, env);
+
+  // 4. Up to 2 white place label pills (~40px)
+  drawJourneyPlacePills(ctx, j.placePills, env);
+
+  // 5. Top title ("Perjalanan 2026" ~64px) & procedural waving Indonesian flag (~72px wide)
+  const tripTitle = settings.title.trim() || t('journey_title', { year: j.year });
+  const flagW = 36 * s; // ~72px at 1080×1920
+  const flagH = 24 * s;
+  const flagX = 18 * s;
+  const titleY = 50 * s;
+
+  drawIndonesianFlag(ctx, flagX, titleY - 22 * s, flagW, flagH, f.t / 280, j.isClosing ? 0.35 : 1);
+
+  let titleFs = 32 * s; // ~64px at 1080×1920
+  const maxTitleW = W - (flagX + flagW + 24 * s) * 2;
+  ctx.textAlign = 'center';
+  ctx.font = RECAP_FONT(titleFs, 800);
+  while (ctx.measureText(tripTitle).width > Math.max(120 * s, maxTitleW) && titleFs > 18 * s) {
+    titleFs *= 0.94;
+    ctx.font = RECAP_FONT(titleFs, 800);
+  }
+  crispShadow(ctx, 2 * s, 'rgba(0, 0, 0, 0.72)');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(ellipsize(ctx, tripTitle, W - flagX - flagW - 24 * s), cx, titleY);
+  noShadow(ctx);
+
+  // 6. Bottom date (~40px) + black cumulative km pill (~56px), fading out as closing card slides up
+  if (j.bottomFadeOut > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = j.bottomFadeOut;
+
+    ctx.textAlign = 'center';
+    ctx.font = RECAP_FONT(20 * s, 700); // ~40px at 1080×1920
+    ctx.fillStyle = '#ffffff';
+    crispShadow(ctx, 1.5 * s, 'rgba(0, 0, 0, 0.78)');
+    ctx.fillText(j.dateLabel, cx, H - 90 * s);
+    noShadow(ctx);
+
+    const kmText = journeyDistanceText(j.cumulativeKm, settings.units);
+    const kmFs = 28 * s; // ~56px at 1080×1920
+    ctx.font = RECAP_FONT(kmFs, 800);
+    const tw = ctx.measureText(kmText).width;
+    const pillW = tw + 36 * s;
+    const pillH = 44 * s;
+    const pillX = cx - pillW / 2;
+    const pillY = H - 76 * s;
+
+    rounded(ctx, pillX, pillY, pillW, pillH, pillH / 2);
+    ctx.fillStyle = 'rgba(8, 10, 14, 0.92)';
+    ctx.fill();
+    ctx.lineWidth = 1 * s;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(kmText, cx, pillY + pillH * 0.52);
+    ctx.restore();
+  }
+
+  // 7. Closing black card (last 3s: 1.5s slide-up + 1.5s hold)
+  if (j.isClosing && j.closingSlide > 0.001) {
+    const cardW = W * 0.88;
+    const cardH = 264 * s;
+    const cardX = (W - cardW) / 2;
+    const restY = H - 30 * s - cardH;
+    const cardY = lerp(H + 18 * s, restY, j.closingSlide);
+
+    ctx.save();
+    rounded(ctx, cardX, cardY, cardW, cardH, 22 * s);
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.95)';
+    ctx.fill();
+    ctx.lineWidth = 1 * s;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+
+    // Card title
+    ctx.font = RECAP_FONT(21 * s, 700);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(ellipsize(ctx, tripTitle, cardW - 36 * s), cx, cardY + 42 * s);
+
+    // Thin accent rule below title
+    const ruleW = 54 * s;
+    rounded(ctx, cx - ruleW / 2, cardY + 52 * s, ruleW, 3 * s, 1.5 * s);
+    ctx.fillStyle = settings.accent || '#38bdf8';
+    ctx.fill();
+
+    // Large total km
+    const totalKmStr = journeyDistanceText(j.cumulativeKm, settings.units);
+    let totalFs = 46 * s;
+    ctx.font = RECAP_FONT(totalFs, 800);
+    while (ctx.measureText(totalKmStr).width > cardW - 44 * s && totalFs > 26 * s) {
+      totalFs *= 0.94;
+      ctx.font = RECAP_FONT(totalFs, 800);
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(totalKmStr, cx, cardY + 108 * s);
+
+    // Period: "1 Jan - 31 Des 2026"
+    ctx.font = RECAP_FONT(16 * s, 500);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    ctx.fillText(j.periodLabel, cx, cardY + 136 * s);
+
+    // Two dark gray pills: "{N} negara" and "{M} tempat"
+    const countryTxt = t('journey_countries', { n: j.countryCount.toLocaleString('id-ID') });
+    const placeTxt = t('journey_places', { n: j.uniquePlaceCount.toLocaleString('id-ID') });
+    ctx.font = RECAP_FONT(15 * s, 700);
+    const gap = 10 * s;
+    const pPadX = 16 * s;
+    const pH = 32 * s;
+    const w1 = ctx.measureText(countryTxt).width + pPadX * 2;
+    const w2 = ctx.measureText(placeTxt).width + pPadX * 2;
+    const totalPillsW = w1 + gap + w2;
+    const px1 = cx - totalPillsW / 2;
+    const px2 = px1 + w1 + gap;
+    const py = cardY + 158 * s;
+
+    for (const [px, pw, txt] of [[px1, w1, countryTxt], [px2, w2, placeTxt]]) {
+      rounded(ctx, px, py, pw, pH, pH / 2);
+      ctx.fillStyle = '#1e2430';
+      ctx.fill();
+      ctx.lineWidth = 1 * s;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, px + pw / 2, py + pH * 0.52);
+    }
+
+    // Small Indonesian flag centered below pills
+    const sfW = 30 * s;
+    const sfH = 20 * s;
+    drawIndonesianFlag(ctx, cx - sfW / 2, cardY + 212 * s, sfW, sfH, f.t / 320, 0.45);
+    ctx.restore();
+  }
+
+  // 8. Bottom map attribution (only small text allowed; NO watermark!)
+  ctx.globalAlpha = 0.62;
+  ctx.font = RECAP_FONT(9 * s, 500);
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  crispShadow(ctx, 1 * s, 'rgba(0, 0, 0, 0.72)');
+  ctx.fillText(creditLine(settings.style, settings.terrain), cx, H - 11 * s);
+  noShadow(ctx);
+  ctx.restore();
+}
+

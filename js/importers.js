@@ -118,8 +118,51 @@ const TIMELINE_MODES = {
   HIKING: 'walk',
 };
 const JITTER_KM = 0.1;       // 100 meters
-const CLUSTER_KM = 0.35;     // stationary clustering radius for visits/nearby points
+const CLUSTER_KM = 0.35;     // legacy stop-panel clustering radius
+const VISIT_CLUSTER_KM = 0.5; // 500 meters for visit place dots & unique count
 const MAX_TIMELINE_STOPS = 60;
+
+// Compact offline Nusantara + regional gazetteer so unnamed visits still get a readable region name
+const REGION_GAZETTEER = [
+  ['Banda Aceh', 95.32, 5.55], ['Medan', 98.67, 3.59], ['Pematangsiantar', 99.06, 2.96],
+  ['Padang', 100.35, -0.95], ['Bukittinggi', 100.37, -0.31], ['Pekanbaru', 101.45, 0.51],
+  ['Batam', 104.03, 1.05], ['Tanjungpinang', 104.45, 0.92], ['Jambi', 103.61, -1.61],
+  ['Palembang', 104.75, -2.99], ['Bengkulu', 102.26, -3.80], ['Bandar Lampung', 105.26, -5.43],
+  ['Pangkalpinang', 106.11, -2.13], ['Serang', 106.15, -6.12], ['Tangerang', 106.63, -6.18],
+  ['Jakarta', 106.85, -6.21], ['Bogor', 106.80, -6.60], ['Depok', 106.82, -6.40],
+  ['Bekasi', 107.00, -6.24], ['Karawang', 107.30, -6.30], ['Purwakarta', 107.44, -6.55],
+  ['Bandung', 107.61, -6.91], ['Cimahi', 107.54, -6.87], ['Garut', 107.90, -7.22],
+  ['Tasikmalaya', 108.22, -7.33], ['Cirebon', 108.56, -6.71], ['Sukabumi', 106.93, -6.92],
+  ['Tegal', 109.14, -6.87], ['Pekalongan', 109.67, -6.89], ['Purwokerto', 109.24, -7.43],
+  ['Cilacap', 109.01, -7.73], ['Kebumen', 109.65, -7.67], ['Magelang', 110.22, -7.47],
+  ['Semarang', 110.42, -6.97], ['Salatiga', 110.50, -7.33], ['Kudus', 110.84, -6.81],
+  ['Yogyakarta', 110.37, -7.80], ['Sleman', 110.35, -7.72], ['Bantul', 110.33, -7.89],
+  ['Solo', 110.82, -7.57], ['Sragen', 111.02, -7.43], ['Madiun', 111.52, -7.63],
+  ['Kediri', 112.01, -7.82], ['Blitar', 112.17, -8.10], ['Malang', 112.63, -7.97],
+  ['Batu', 112.52, -7.87], ['Pasuruan', 112.90, -7.64], ['Probolinggo', 113.21, -7.75],
+  ['Sidoarjo', 112.72, -7.45], ['Surabaya', 112.75, -7.26], ['Gresik', 112.65, -7.16],
+  ['Mojokerto', 112.43, -7.47], ['Jember', 113.70, -8.17], ['Lumajang', 113.22, -8.13],
+  ['Banyuwangi', 114.37, -8.22], ['Gilimanuk', 114.44, -8.16], ['Singaraja', 115.09, -8.11],
+  ['Ubud', 115.26, -8.51], ['Denpasar', 115.21, -8.67], ['Kuta', 115.17, -8.72],
+  ['Mataram', 116.12, -8.58], ['Labuan Bajo', 119.89, -8.50], ['Kupang', 123.60, -10.17],
+  ['Pontianak', 109.34, -0.03], ['Singkawang', 108.99, 0.91], ['Palangka Raya', 113.92, -2.21],
+  ['Banjarmasin', 114.59, -3.32], ['Balikpapan', 116.85, -1.24], ['Samarinda', 117.15, -0.50],
+  ['Tarakan', 117.59, 3.30], ['Makassar', 119.43, -5.14], ['Parepare', 119.63, -4.01],
+  ['Palu', 119.87, -0.90], ['Kendari', 122.52, -3.98], ['Manado', 124.84, 1.47],
+  ['Gorontalo', 123.06, 0.54], ['Ambon', 128.18, -3.70], ['Ternate', 127.38, 0.79],
+  ['Sorong', 131.25, -0.88], ['Manokwari', 134.06, -0.86], ['Jayapura', 140.72, -2.53],
+  ['Merauke', 140.40, -8.49], ['Singapura', 103.82, 1.35], ['Kuala Lumpur', 101.69, 3.14],
+  ['Bangkok', 100.50, 13.76], ['Tokyo', 139.69, 35.69], ['Jeddah', 39.17, 21.49],
+];
+
+function nearestRegionName(lng, lat) {
+  let best = null, bd = 140; // within ~140 km
+  for (const [name, rLng, rLat] of REGION_GAZETTEER) {
+    const d = haversine([lng, lat], [rLng, rLat]);
+    if (d < bd) { bd = d; best = name; }
+  }
+  return best || `${lat.toFixed(2)}, ${lng.toFixed(2)}`;
+}
 
 export class TimelineError extends Error {
   constructor(code, message) {
@@ -137,8 +180,19 @@ export function parseTimelineLatLng(raw) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
     return { lat, lng };
   }
-  if (raw && typeof raw === 'object' && typeof raw.latLng === 'string') {
-    return parseTimelineLatLng(raw.latLng);
+  if (raw && typeof raw === 'object') {
+    if (typeof raw.latLng === 'string') return parseTimelineLatLng(raw.latLng);
+    if (raw.placeLocation != null) return parseTimelineLatLng(raw.placeLocation);
+    const lat = Number(raw.latitude ?? raw.lat);
+    const lng = Number(raw.longitude ?? raw.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+      return { lat, lng };
+    }
+    const e7Lat = Number(raw.latitudeE7), e7Lng = Number(raw.longitudeE7);
+    if (Number.isFinite(e7Lat) && Number.isFinite(e7Lng)) {
+      const dLat = e7Lat / 1e7, dLng = e7Lng / 1e7;
+      if (Math.abs(dLat) <= 90 && Math.abs(dLng) <= 180) return { lat: dLat, lng: dLng };
+    }
   }
   return null;
 }
@@ -161,9 +215,21 @@ function parseTimelineDate(raw) {
   return { ms, year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() };
 }
 
+export const isStationaryActivity = type => /^(STILL|INACTIVE)$/i.test(String(type || '').trim());
+
 function mapTimelineMode(type) {
   if (typeof type !== 'string') return null;
-  return TIMELINE_MODES[type.trim().toUpperCase()] || null;
+  const key = type.trim().toUpperCase();
+  if (!key || isStationaryActivity(key)) return null;
+  if (TIMELINE_MODES[key]) return TIMELINE_MODES[key];
+  if (/FLY|AIR|FLIGHT/.test(key)) return 'plane';
+  if (/TRAIN|RAIL|SUBWAY|TRAM|METRO/.test(key)) return 'train';
+  if (/BUS|COACH/.test(key)) return 'bus';
+  if (/FERRY|BOAT|SAIL|SHIP|KAYAK/.test(key)) return 'boat';
+  if (/MOTORCYCL|SCOOTER|MOPED/.test(key)) return 'motorcycle';
+  if (/CYCL|BICYCL/.test(key)) return 'bike';
+  if (/WALK|FOOT|RUN|HIKE|SKI|SKAT/.test(key)) return 'walk';
+  return 'car';
 }
 
 function extractVisitName(top) {
@@ -203,7 +269,19 @@ export function parseGoogleTimeline(src) {
 
   const events = [];
   const activities = [];
+  const allRawActivities = [];
+  const visits = [];
+  const pathSegments = [];
   const yearSet = new Set();
+  const segmentStats = {
+    totalSemanticSegments: data.semanticSegments.length,
+    withVisit: 0,
+    withActivity: 0,
+    withTimelinePath: 0,
+    empty: 0,
+    rawPathSegmentsCount: 0,
+    rawTimelinePathPoints: 0,
+  };
 
   const pushPoint = (ll, dt, extra) => {
     if (!ll || !dt) return;
@@ -222,66 +300,137 @@ export function parseGoogleTimeline(src) {
   };
 
   for (const seg of data.semanticSegments) {
-    if (!seg || typeof seg !== 'object') continue;
+    if (!seg || typeof seg !== 'object') { segmentStats.empty += 1; continue; }
     const segStart = parseTimelineDate(seg.startTime);
     const segEnd = parseTimelineDate(seg.endTime);
+    const hasPath = Array.isArray(seg.timelinePath);
+    const hasVisit = !!(seg.visit && typeof seg.visit === 'object');
+    const hasAct = !!(seg.activity && typeof seg.activity === 'object');
+    if (hasPath) segmentStats.withTimelinePath += 1;
+    if (hasVisit) segmentStats.withVisit += 1;
+    if (hasAct) segmentStats.withActivity += 1;
+    if (!hasPath && !hasVisit && !hasAct) segmentStats.empty += 1;
 
-    if (Array.isArray(seg.timelinePath)) {
+    let inlinePts = null;
+    if (hasPath) {
+      const pts = [];
       for (const item of seg.timelinePath) {
         if (!item || typeof item !== 'object') continue;
-        const ll = parseTimelineLatLng(item.point ?? item.latLng);
+        const ll = parseTimelineLatLng(item.point ?? item.latLng ?? item);
         if (!ll) continue;
         let dt = parseTimelineDate(item.time);
         if (!dt && segStart && item.durationMinutesOffsetFromStartTime != null) {
           const offsetMin = Number(item.durationMinutesOffsetFromStartTime);
           if (Number.isFinite(offsetMin)) dt = parseTimelineDate(segStart.ms + offsetMin * 60_000);
         }
-        pushPoint(ll, dt || segStart || segEnd, { kind: 'path' });
+        const resolvedDt = dt || segStart || segEnd;
+        pushPoint(ll, resolvedDt, { kind: 'path' });
+        if (resolvedDt) {
+          pts.push({
+            lat: ll.lat,
+            lng: ll.lng,
+            ms: resolvedDt.ms,
+            year: resolvedDt.year,
+            month: resolvedDt.month,
+            day: resolvedDt.day,
+          });
+        }
+      }
+      if (pts.length) {
+        pts.sort((a, b) => a.ms - b.ms);
+        pathSegments.push(pts);
+        inlinePts = pts;
+        segmentStats.rawPathSegmentsCount += 1;
+        segmentStats.rawTimelinePathPoints += pts.length;
       }
     }
 
-    if (seg.visit && typeof seg.visit === 'object') {
+    if (hasVisit) {
       const top = seg.visit.topCandidate;
       const ll = parseTimelineLatLng(top?.placeLocation?.latLng ?? top?.placeLocation ?? seg.visit.placeLocation);
-      if (ll) {
-        pushPoint(ll, segStart || segEnd, {
-          kind: 'visit',
-          name: extractVisitName(top),
+      const vDt = segStart || segEnd;
+      if (ll && vDt) {
+        const name = extractVisitName(top);
+        pushPoint(ll, vDt, { kind: 'visit', name });
+        visits.push({
+          lat: ll.lat,
+          lng: ll.lng,
+          ms: vDt.ms,
+          endMs: segEnd ? segEnd.ms : vDt.ms,
+          year: vDt.year,
+          month: vDt.month,
+          day: vDt.day,
+          name,
+          semanticType: String(top?.semanticType || '').trim(),
         });
       }
     }
 
-    if (seg.activity && typeof seg.activity === 'object') {
+    if (hasAct) {
       const act = seg.activity;
+      const rawType = String(act.topCandidate?.type ?? act.activityType ?? act.type ?? '').trim() || 'UNKNOWN';
       const startLL = parseTimelineLatLng(act.start?.latLng ?? act.start);
       const endLL = parseTimelineLatLng(act.end?.latLng ?? act.end);
-      const mode = mapTimelineMode(act.topCandidate?.type);
-      const distMeters = Number(act.distanceMeters);
-      const distanceKm = Number.isFinite(distMeters) && distMeters > 0 ? distMeters / 1000 : 0;
       const startDt = segStart || segEnd;
       const endDt = segEnd || segStart;
-      if (startDt && (startLL || endLL || distanceKm > 0)) {
-        activities.push({
-          startMs: startDt.ms,
-          endMs: endDt ? endDt.ms : startDt.ms,
+      const explicitDistProvided = act.distanceMeters != null && act.distanceMeters !== '';
+      const rawDistMeters = Number(act.distanceMeters);
+      const stationary = isStationaryActivity(rawType);
+
+      if (startDt) {
+        const inlineKm = (() => {
+          if (!inlinePts || inlinePts.length < 2) return 0;
+          let sum = 0;
+          for (let k = 1; k < inlinePts.length; k++) sum += haversine([inlinePts[k - 1].lng, inlinePts[k - 1].lat], [inlinePts[k].lng, inlinePts[k].lat]);
+          return sum;
+        })();
+        const straightKm = startLL && endLL ? haversine([startLL.lng, startLL.lat], [endLL.lng, endLL.lat]) : 0;
+        const distanceKm = explicitDistProvided && Number.isFinite(rawDistMeters)
+          ? Math.max(0, rawDistMeters / 1000)
+          : (inlineKm > 0 ? inlineKm : straightKm);
+        const distanceMeters = Math.round(distanceKm * 1000);
+
+        allRawActivities.push({
           year: startDt.year,
           month: startDt.month,
-          distanceKm,
-          mode,
+          rawType,
+          stationary,
+          distanceMeters: explicitDistProvided && Number.isFinite(rawDistMeters) ? Math.max(0, rawDistMeters) : distanceMeters,
         });
+
+        if (!stationary && distanceKm > 0 && (startLL || endLL || inlinePts?.length || distanceKm > 0)) {
+          const mode = mapTimelineMode(rawType) || 'car';
+          yearSet.add(startDt.year);
+          activities.push({
+            startMs: startDt.ms,
+            endMs: endDt ? Math.max(startDt.ms, endDt.ms) : startDt.ms,
+            year: startDt.year,
+            month: startDt.month,
+            day: startDt.day,
+            distanceKm,
+            distanceMeters,
+            mode,
+            rawType,
+            startLL,
+            endLL,
+            inlinePts,
+          });
+          if (startLL) pushPoint(startLL, startDt, { kind: 'activity-start' });
+          if (endLL) pushPoint(endLL, endDt, { kind: 'activity-end', mode });
+        }
       }
-      if (startLL) pushPoint(startLL, startDt, { kind: 'activity-start' });
-      if (endLL) pushPoint(endLL, endDt, { kind: 'activity-end', mode });
     }
   }
 
-  if (!events.length) {
+  if (!events.length && !activities.length) {
     throw new TimelineError('empty', 'Berkas Timeline.json tidak memiliki titik lokasi yang dapat dibaca.');
   }
 
   events.sort((a, b) => a.ms - b.ms);
+  activities.sort((a, b) => a.startMs - b.startMs);
+  visits.sort((a, b) => a.ms - b.ms);
   const years = [...yearSet].sort((a, b) => b - a);
-  return { events, activities, years };
+  return { events, activities, allRawActivities, visits, pathSegments, years, segmentStats };
 }
 
 function downsamplePreserveChrono(items, maxCount) {
@@ -322,6 +471,286 @@ function pickModeForLeg(prev, curr, activities) {
   return km > 700 ? 'plane' : km < 2 ? 'walk' : 'car';
 }
 
+function mergeSpans(intervals, padMs = 60_000) {
+  if (!intervals.length) return [];
+  const sorted = intervals
+    .map(a => [a.startMs - padMs, a.endMs + padMs])
+    .sort((a, b) => a[0] - b[0]);
+  const merged = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = merged[merged.length - 1];
+    if (sorted[i][0] <= prev[1]) {
+      prev[1] = Math.max(prev[1], sorted[i][1]);
+    } else {
+      merged.push(sorted[i]);
+    }
+  }
+  return merged;
+}
+
+function spanCoversEdge(mergedSpans, t0, t1) {
+  if (!mergedSpans.length) return false;
+  const loT = Math.min(t0, t1), hiT = Math.max(t0, t1);
+  let lo = 0, hi = mergedSpans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const span = mergedSpans[mid];
+    if (hiT < span[0]) hi = mid - 1;
+    else if (loT > span[1]) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+function slicePointsInWindow(allPts, startMs, endMs) {
+  if (!allPts.length) return [];
+  let lo = 0, hi = allPts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (allPts[mid].ms < startMs) lo = mid + 1;
+    else hi = mid;
+  }
+  const out = [];
+  for (let i = lo; i < allPts.length && allPts[i].ms <= endMs; i++) out.push(allPts[i]);
+  return out;
+}
+
+export function buildJourneyData(parsed, { year, startMonth = 1, endMonth = 12 } = {}) {
+  const targetYear = year ?? parsed.years?.[0];
+  let m0 = startMonth ? Math.min(12, Math.max(1, Number(startMonth))) : 1;
+  let m1 = endMonth ? Math.min(12, Math.max(1, Number(endMonth))) : 12;
+  if (m0 > m1) [m0, m1] = [m1, m0];
+  const inRange = e => e.year === targetYear && e.month >= m0 && e.month <= m1;
+
+  const acts = (parsed.activities || []).filter(inRange);
+  const rawActsAll = parsed.allRawActivities || [];
+  const rawActsInRange = rawActsAll.filter(inRange);
+  const visitsInRange = (parsed.visits || []).filter(inRange);
+  const pathSegsInRange = (parsed.pathSegments || [])
+    .map(seg => seg.filter(inRange))
+    .filter(seg => seg.length > 0);
+
+  // Raw file & selected-year activity breakdown per rawType
+  const activityTypeCounts = {};
+  const fileActivityTypeCounts = {};
+  let allActivityDistanceMeters = 0;
+  let fileAllActivityDistanceMeters = 0;
+  let stationaryCount = 0;
+  let stationaryMeters = 0;
+  let zeroDistanceCount = 0;
+  for (const ra of rawActsAll) {
+    fileAllActivityDistanceMeters += ra.distanceMeters;
+    const fc = (fileActivityTypeCounts[ra.rawType] ||= { count: 0, distanceMeters: 0 });
+    fc.count += 1;
+    fc.distanceMeters += ra.distanceMeters;
+  }
+  for (const ra of rawActsInRange) {
+    allActivityDistanceMeters += ra.distanceMeters;
+    const yc = (activityTypeCounts[ra.rawType] ||= { count: 0, distanceMeters: 0 });
+    yc.count += 1;
+    yc.distanceMeters += ra.distanceMeters;
+    if (ra.stationary) {
+      stationaryCount += 1;
+      stationaryMeters += ra.distanceMeters;
+    } else if (ra.distanceMeters <= 0) {
+      zeroDistanceCount += 1;
+    }
+  }
+  const outOfYearCount = rawActsAll.length - rawActsInRange.length;
+
+  const activityTotalKm = acts.reduce((sum, a) => sum + a.distanceKm, 0);
+  const mergedSpans = mergeSpans(acts, 30_000);
+
+  let rawTimelinePathKm = 0;
+  let overlappingPathKm = 0;
+  let uncoveredPathKm = 0;
+  const allPathPts = [];
+  const uncoveredRuns = [];
+
+  for (const seg of pathSegsInRange) {
+    for (const p of seg) allPathPts.push(p);
+    let curRun = null;
+    const flushRun = () => {
+      // Only discard zero-distance segments; keep ALL short uncovered timelinePath segments (> 0 km)
+      if (curRun && curRun.pts.length >= 2 && curRun.km > 0) {
+        uncoveredRuns.push(curRun);
+        uncoveredPathKm += curRun.km;
+      }
+      curRun = null;
+    };
+    for (let i = 1; i < seg.length; i++) {
+      const a = seg[i - 1], b = seg[i];
+      const d = haversine([a.lng, a.lat], [b.lng, b.lat]);
+      rawTimelinePathKm += d;
+      if (spanCoversEdge(mergedSpans, a.ms, b.ms)) {
+        overlappingPathKm += d;
+        flushRun();
+      } else if (d > 0) {
+        if (!curRun) curRun = { pts: [[a.lng, a.lat]], startMs: a.ms, endMs: b.ms, year: a.year, month: a.month, day: a.day, km: 0 };
+        if (d >= 0.005 || i === seg.length - 1) curRun.pts.push([b.lng, b.lat]);
+        curRun.endMs = Math.max(curRun.endMs, b.ms);
+        curRun.km += d;
+      }
+    }
+    flushRun();
+  }
+
+  allPathPts.sort((a, b) => a.ms - b.ms);
+
+  // Build chronological segment list without per-day merging or dropping short segments.
+  // Activity keeps its distanceMeters; overlapping timelinePath supplies polyline geometry without double-counting distance.
+  const journeyLegs = [];
+  for (const act of acts) {
+    const strictMatched = slicePointsInWindow(allPathPts, act.startMs - 5_000, act.endMs + 5_000);
+    const matched = strictMatched.length >= 2
+      ? strictMatched
+      : (act.inlinePts?.length >= 2 ? act.inlinePts : slicePointsInWindow(allPathPts, act.startMs - 45_000, act.endMs + 45_000));
+    const coords = [];
+    const pushCoord = (lng, lat) => {
+      const prev = coords[coords.length - 1];
+      if (!prev || haversine(prev, [lng, lat]) > 0.003) coords.push([lng, lat]);
+    };
+    if (act.startLL) pushCoord(act.startLL.lng, act.startLL.lat);
+    for (const mp of matched) pushCoord(mp.lng, mp.lat);
+    if (act.endLL) pushCoord(act.endLL.lng, act.endLL.lat);
+    if (coords.length === 1) coords.push([...coords[0]]);
+    if (coords.length >= 2 && act.distanceKm > 0) {
+      journeyLegs.push({
+        startMs: act.startMs,
+        endMs: act.endMs,
+        year: act.year,
+        month: act.month,
+        day: act.day,
+        monthIndex: act.month - 1,
+        km: act.distanceKm,
+        distanceMeters: act.distanceMeters ?? Math.round(act.distanceKm * 1000),
+        coords,
+        mode: act.mode,
+        rawType: act.rawType,
+        hasRealPath: matched.length >= 2,
+      });
+    } else if (act.distanceKm > 0 && act.startLL && act.endLL) {
+      journeyLegs.push({
+        startMs: act.startMs,
+        endMs: act.endMs,
+        year: act.year,
+        month: act.month,
+        day: act.day,
+        monthIndex: act.month - 1,
+        km: act.distanceKm,
+        distanceMeters: act.distanceMeters ?? Math.round(act.distanceKm * 1000),
+        coords: [[act.startLL.lng, act.startLL.lat], [act.endLL.lng, act.endLL.lat]],
+        mode: act.mode,
+        rawType: act.rawType,
+        hasRealPath: false,
+      });
+    }
+  }
+  for (const run of uncoveredRuns) {
+    if (run.km <= 0 || run.pts.length < 2) continue;
+    journeyLegs.push({
+      startMs: run.startMs,
+      endMs: run.endMs,
+      year: run.year,
+      month: run.month,
+      day: run.day,
+      monthIndex: run.month - 1,
+      km: run.km,
+      distanceMeters: Math.round(run.km * 1000),
+      coords: run.pts,
+      mode: run.km > 700 ? 'plane' : run.km < 2 ? 'walk' : 'car',
+      rawType: 'TIMELINE_PATH',
+      hasRealPath: true,
+    });
+  }
+  journeyLegs.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+
+  // Places from visits ONLY, clustered in 500 meter radius (0.5 km), named from visit or nearest region.
+  // Never removes travel segments or affects total km!
+  const visitClusters = []; // unique physical places within 500m across the trip
+  const stopEvents = [];    // arrival events (carries firstMs & recurring pill candidates)
+  for (const v of visitsInRange) {
+    let cluster = visitClusters.find(c =>
+      (v.name && c.name && v.name.toLowerCase() === c.name.toLowerCase() && haversine([c.lng, c.lat], [v.lng, v.lat]) < 1.5) ||
+      haversine([c.lng, c.lat], [v.lng, v.lat]) <= VISIT_CLUSTER_KM
+    );
+    if (!cluster) {
+      cluster = {
+        lng: v.lng,
+        lat: v.lat,
+        firstMs: v.ms,
+        name: v.name || '',
+      };
+      visitClusters.push(cluster);
+    } else {
+      cluster.firstMs = Math.min(cluster.firstMs, v.ms);
+      if (v.name && !cluster.name) cluster.name = v.name;
+    }
+    stopEvents.push({
+      lng: cluster.lng,
+      lat: cluster.lat,
+      ms: v.ms,
+      year: v.year,
+      month: v.month,
+      day: v.day,
+      monthIndex: v.month - 1,
+      name: v.name || cluster.name || '',
+      clusterRef: cluster,
+    });
+  }
+  for (const c of visitClusters) {
+    if (!c.name) c.name = nearestRegionName(c.lng, c.lat);
+  }
+  for (const ev of stopEvents) {
+    if (!ev.name && ev.clusterRef) ev.name = ev.clusterRef.name;
+    delete ev.clusterRef;
+  }
+  stopEvents.sort((a, b) => a.ms - b.ms);
+
+  const uniqueCoords = visitClusters.map(c => ({ lng: c.lng, lat: c.lat, name: c.name, firstMs: c.firstMs, monthIndex: new Date(c.firstMs).getUTCMonth() }));
+  const segStats = parsed.segmentStats || {};
+
+  return {
+    year: targetYear,
+    startMonth: m0,
+    endMonth: m1,
+    legs: journeyLegs,
+    stopEvents,
+    uniquePlaces: uniqueCoords,
+    uniquePlaceCount: uniqueCoords.length,
+    uniqueCoords,
+    audit: {
+      totalSemanticSegments: segStats.totalSemanticSegments || 0,
+      segmentCounts: {
+        visit: segStats.withVisit || 0,
+        activity: segStats.withActivity || 0,
+        timelinePath: segStats.withTimelinePath || 0,
+        empty: segStats.empty || 0,
+      },
+      rawTimelinePathPoints: segStats.rawTimelinePathPoints || 0,
+      activityTypeCounts,
+      fileActivityTypeCounts,
+      allActivityDistanceMeters,
+      fileAllActivityDistanceMeters,
+      activityCount: acts.length,
+      activityTotalKm,
+      rawTimelinePathKm,
+      overlappingPathKm,
+      uncoveredPathKm,
+      uncoveredLegCount: uncoveredRuns.length,
+      keptSegmentCount: journeyLegs.length,
+      dropped: {
+        stationaryCount,
+        stationaryMeters,
+        zeroDistanceCount,
+        outOfYearCount,
+      },
+      finalTotalKm: activityTotalKm + uncoveredPathKm,
+      uniquePlaceCount: uniqueCoords.length,
+    },
+  };
+}
+
 export function buildTimelineStops(parsed, { year, startMonth = null, endMonth = null, maxStops = MAX_TIMELINE_STOPS } = {}) {
   if (!parsed || !Array.isArray(parsed.events)) {
     throw new TimelineError('invalid', 'Data Timeline tidak valid.');
@@ -335,11 +764,13 @@ export function buildTimelineStops(parsed, { year, startMonth = null, endMonth =
   const filtered = parsed.events.filter(inRange);
   const acts = parsed.activities.filter(inRange);
 
-  if (!filtered.length) {
-    return { stops: [], pointsRead: 0, stopCount: 0, totalKm: 0, year: targetYear, startMonth: m0, endMonth: m1 };
+  if (!filtered.length && !acts.length) {
+    return { stops: [], pointsRead: 0, stopCount: 0, totalKm: 0, year: targetYear, startMonth: m0, endMonth: m1, journeyData: null };
   }
 
-  // 1) Remove GPS jitter (< 100 m) and cluster nearby stationary points.
+  const journeyData = buildJourneyData(parsed, { year: targetYear, startMonth: m0, endMonth: m1 });
+
+  // 1) Remove GPS jitter (< 100 m) and cluster nearby stationary points for the editable 60-stop panel.
   const clusters = [];
   let pathKmSum = 0;
   let prevSignificant = null;
@@ -423,10 +854,8 @@ export function buildTimelineStops(parsed, { year, startMonth = null, endMonth =
     return normalizeStop({ lat: c.lat, lng: c.lng, name, date, mode }, 'car');
   }).filter(Boolean);
 
-  // 4) Total distance: prefer Google activity distanceMeters when available to
-  // avoid double-counting overlapping timelinePath breadcrumbs.
-  const activityKm = acts.reduce((sum, a) => sum + a.distanceKm, 0);
-  const totalKm = activityKm > 0 ? activityKm : pathKmSum;
+  // 4) Total distance uses full audit (every non-stationary activity + uncovered timelinePath).
+  const totalKm = journeyData.audit.finalTotalKm > 0 ? journeyData.audit.finalTotalKm : pathKmSum;
 
   return {
     stops,
@@ -436,6 +865,46 @@ export function buildTimelineStops(parsed, { year, startMonth = null, endMonth =
     year: targetYear,
     startMonth: m0,
     endMonth: m1,
+    journeyData,
   };
 }
+
+export function formatTimelineAudit(audit, year) {
+  if (!audit) return null;
+  const sc = audit.segmentCounts || {};
+  const fmtInt = n => Math.round(n || 0).toLocaleString('id-ID');
+  const fmtKm = km => (km || 0) >= 100
+    ? `${Math.round(km).toLocaleString('id-ID')} km`
+    : `${(km || 0).toLocaleString('id-ID', { maximumFractionDigits: 1 })} km`;
+
+  const typesSource = audit.activityTypeCounts && Object.keys(audit.activityTypeCounts).length
+    ? audit.activityTypeCounts
+    : (audit.fileActivityTypeCounts || {});
+  const activityTypes = Object.entries(typesSource)
+    .sort((a, b) => (b[1]?.count || 0) - (a[1]?.count || 0))
+    .map(([type, info]) => ({
+      type,
+      count: info?.count || 0,
+      km: (info?.distanceMeters || 0) / 1000,
+    }));
+
+  const dropped = audit.dropped || {};
+  const lines = [
+    `Audit Timeline ${year}:`,
+    `• semanticSegments (berkas): ${fmtInt(audit.totalSemanticSegments)} (visit: ${fmtInt(sc.visit)}, activity: ${fmtInt(sc.activity)}, timelinePath: ${fmtInt(sc.timelinePath)})`,
+    `• Jenis activity (${year}): ${activityTypes.map(a => `${a.type}: ${fmtInt(a.count)}`).join(', ') || '-'}`,
+    `• Total distanceMeters semua activity (${year}): ${fmtInt(audit.allActivityDistanceMeters)} m (${fmtKm((audit.allActivityDistanceMeters || 0) / 1000)})`,
+    `• Panjang timelinePath (${year}): ${fmtKm(audit.rawTimelinePathKm)} (tumpang tindih: ${fmtKm(audit.overlappingPathKm)}, tambahan unik: ${fmtKm(audit.uncoveredPathKm)})`,
+    `• Segmen disimpan: ${fmtInt(audit.keptSegmentCount)} (${fmtInt(audit.activityCount)} activity + ${fmtInt(audit.uncoveredLegCount)} timelinePath)`,
+    `• Dibuang: ${fmtInt(dropped.stationaryCount)} diam/STILL (${fmtKm((dropped.stationaryMeters || 0) / 1000)}), ${fmtInt(dropped.zeroDistanceCount)} berjarak 0, ${fmtInt(dropped.outOfYearCount)} luar periode`,
+    `• Total akhir: ${fmtKm(audit.finalTotalKm)} · Tempat unik (radius 500 m): ${fmtInt(audit.uniquePlaceCount)}`,
+  ];
+  return {
+    text: lines.join('\n'),
+    activityTypes,
+    lines,
+  };
+}
+
+
 

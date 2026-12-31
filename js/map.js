@@ -20,6 +20,8 @@ let savedImagery = null, savedSymbols = null;
 const later = [];
 export const whenReady = () => (ready ? Promise.resolve() : new Promise(r => later.push(r)));
 const isRecapFilm = () => filming && S.settings.videoStyle === 'recap';
+const isJourneyFilm = () => filming && S.settings.videoStyle === 'journey';
+const isCanvasTrailFilm = () => isRecapFilm() || isJourneyFilm();
 
 export function initMap() {
   map = new gl.Map({
@@ -229,11 +231,12 @@ function muteDuplicates() {
 export function setMode(film) {
   filming = film;
   const recap = isRecapFilm();
+  const canvasTrail = isCanvasTrailFilm();
   const vis = (id, on) => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
   EDIT.forEach(id => vis(id, !film));
-  TRAIL.forEach(id => vis(id, film && !recap && (id !== 'trail-glow' || S.settings.glow)));
-  if (map.getLayer('country-fill')) vis('country-fill', !recap && S.settings.countries);
-  if (map.getLayer('country-line')) vis('country-line', !recap && S.settings.countries);
+  TRAIL.forEach(id => vis(id, film && !canvasTrail && (id !== 'trail-glow' || S.settings.glow)));
+  if (map.getLayer('country-fill')) vis('country-fill', !canvasTrail && S.settings.countries);
+  if (map.getLayer('country-line')) vis('country-line', !canvasTrail && S.settings.countries);
   if (map.getLayer('border-state')) vis('border-state', !recap && !hiddenByStyle.has('border-state'));
   document.body.classList.toggle('filming', film);
   if (ready) {

@@ -132,7 +132,7 @@ function shortcuts(e) {
   const cmd = e.metaKey || e.ctrlKey, typing = e.target.closest?.('input:not([type=checkbox]):not([type=range]), textarea'), k = e.key.toLowerCase();
   if ($('dialog[open]') || P.exporting) return;
   const act = cmd ? { e: runExport, '\\': togglePanel, ...(typing ? {} : { z: e.shiftKey ? redo : undo, y: redo }) }[k]
-    : typing ? null : { ' ': () => player.toggle(status), escape: () => player.exit(), arrowup: () => jump(-1), arrowdown: () => jump(1),
+    : typing ? null : { ' ': () => player.toggle(status), escape: () => (player.isFullscreen() ? player.setFullscreen(false) : player.exit()), arrowup: () => jump(-1), arrowdown: () => jump(1),
       arrowleft: () => player.seek(P.t - (e.shiftKey ? 5000 : 1000), status), arrowright: () => player.seek(P.t + (e.shiftKey ? 5000 : 1000), status), '?': () => $('#dlg-keys').showModal() }[k];
   if (!act || (k === ' ' && byKey && e.target.closest?.('button, input') && e.target.id !== 'btn-play') || (k.startsWith('arrow') && e.target.closest?.('input, .maplibregl-map'))) return;
   if (k === ' ' && e.target.closest?.('button, input')) e.target.blur();
@@ -156,6 +156,20 @@ async function start() {
   $('#btn-help').onclick = () => $('#dlg-keys').showModal();
   $('#btn-share').onclick = share; $('#btn-export').onclick = $('#btn-export-2').onclick = runExport;
   $('#btn-edit').onclick = player.exit; $('#btn-cancel').onclick = cancelExport;
+  const syncFs = fsOn => {
+    const b = $('#btn-fullscreen');
+    if (!b) return;
+    b.setAttribute('aria-pressed', String(fsOn));
+    b.innerHTML = svgIcon(fsOn ? 'compress' : 'expand') + `<span>${t(fsOn ? 'exit_fullscreen' : 'fullscreen_short')}</span>`;
+    b.dataset.tip = t(fsOn ? 'exit_fullscreen' : 'fullscreen_preview');
+    b.setAttribute('aria-label', b.dataset.tip);
+  };
+  $('#btn-fullscreen').onclick = () => player.setFullscreen(!player.isFullscreen(), status);
+  on('fullscreen', syncFs);
+  on('player', () => { $('#btn-fullscreen').disabled = !P.tl || P.exporting; });
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && player.isFullscreen()) player.setFullscreen(false);
+  });
   for (const d of $$('dialog')) d.onclick = e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); };
   addEventListener('keydown', shortcuts); addEventListener('hashchange', openShared);
   addEventListener('beforeunload', e => { if (P.exporting) e.preventDefault(); });
