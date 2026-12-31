@@ -209,7 +209,7 @@ test('a file name becomes a readable title', () => {
 
 test('the page preloads every module, and only modules that exist', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const listed = [...html.matchAll(/modulepreload" href="js\/([^"]+)"/g)].map(m => m[1]).sort();
+  const listed = [...html.matchAll(/modulepreload" href="\.\/js\/([^"]+)"/g)].map(m => m[1]).sort();
   assert.deepEqual(listed, readdirSync(new URL('../js', import.meta.url)).filter(f => f.endsWith('.js')).sort());
 });
 
@@ -374,3 +374,44 @@ test('legacy English sample trip migrates without touching user-renamed trips', 
   assert.equal(renamedSub.rec.settings.title, 'Musim Semi Mediterania');
   assert.equal(renamedSub.rec.settings.subtitle, 'Catatan Pribadi');
 });
+
+test('local asset paths are relative, avoid hardcoded domains/repos, and match exact file casing', async () => {
+  const path = await import('node:path');
+  const { existsSync } = await import('node:fs');
+  const root = new URL('../', import.meta.url);
+  const rootPath = path.resolve(decodeURIComponent(root.pathname));
+  const checkFile = rel => {
+    assert.ok(!rel.startsWith('/'), `must not be root-absolute: ${rel}`);
+    const full = path.resolve(rootPath, rel);
+    assert.ok(existsSync(full), `missing asset: ${rel}`);
+    const base = path.basename(full);
+    assert.ok(readdirSync(path.dirname(full)).includes(base), `case mismatch: ${rel}`);
+  };
+  const html = readFileSync(new URL('index.html', root), 'utf8');
+  const mfText = readFileSync(new URL('manifest.webmanifest', root), 'utf8');
+  const mf = JSON.parse(mfText);
+  const fontsCss = readFileSync(new URL('fonts/fonts.css', root), 'utf8');
+  const jsChecks = ['js/routing.js', 'js/countries.js', 'js/controls.js', 'js/exporter.js'].map(f => readFileSync(new URL(f, root), 'utf8'));
+
+  for (const text of [html, mfText, ...jsChecks]) {
+    assert.ok(!/\/jejakku\/|didkasir\.web\.id|travel-map-animator\.vercel\.app/i.test(text), 'must not hardcode domain or repo subpath');
+  }
+  for (const m of html.matchAll(/(?:href|src|content)="([^"]+)"/g)) {
+    const val = m[1];
+    if (/^(https?:|data:|#)/.test(val) || !/\.(css|js|mjs|webmanifest|png|jpg|jpeg|svg|json|woff2)$/i.test(val)) continue;
+    assert.ok(val.startsWith('./'), `index.html asset should start with ./: ${val}`);
+    checkFile(val);
+  }
+  assert.equal(mf.start_url, './');
+  assert.equal(mf.scope, './');
+  for (const ic of mf.icons) {
+    assert.ok(ic.src.startsWith('./'), `manifest icon should start with ./: ${ic.src}`);
+    checkFile(ic.src);
+  }
+  for (const m of fontsCss.matchAll(/url\(([^)]+)\)/g)) checkFile(`fonts/${m[1]}`);
+  checkFile('./data/marnet.json');
+  checkFile('./data/countries-50m.json');
+  checkFile('./vendor/mp4-muxer.mjs');
+  checkFile('./vendor/webm-muxer.mjs');
+});
+

@@ -27,7 +27,7 @@ export function decodeTopo(topo, name = 'countries') {
 }
 
 export function loadCountries() {
-  return (loading ||= fetch('data/countries-50m.json').then(r => r.json()).then(j => (list = decodeTopo(j)))
+  return (loading ||= fetch('./data/countries-50m.json').then(r => r.json()).then(j => (list = decodeTopo(j)))
     .catch(e => { loading = null; console.warn('countries:', e?.message || e); return null; }));
 }
 

@@ -33,7 +33,7 @@ function renderControls() {
     box.setAttribute('role', 'radiogroup');
     box.innerHTML = SEG[box.dataset.seg]().map(([v, html]) => `<button role="radio" data-v="${v}" aria-checked="false">${html}</button>`).join('');
   }
-  $('#styles').innerHTML = STYLE_IDS.map(id => `<button role="radio" data-v="${id}" aria-checked="false"><img src="assets/styles/${id}.jpg" alt="" width="240" height="150" loading="lazy">${STYLE_NAMES[id]}</button>`).join('');
+  $('#styles').innerHTML = STYLE_IDS.map(id => `<button role="radio" data-v="${id}" aria-checked="false"><img src="./assets/styles/${id}.jpg" alt="" width="240" height="150" loading="lazy">${STYLE_NAMES[id]}</button>`).join('');
   $('#swatches').innerHTML = ACCENTS.map(c => `<button role="radio" data-v="${c}" style="--c:${c}" aria-label="${c}" aria-checked="false"></button>`).join('') + `<button class="custom" role="radio" data-v="custom" data-tip="${t('custom_color')}" aria-label="${t('custom_color')}" aria-checked="false"></button>`;
   $('#tracks').innerHTML = TRACKS.map(id => `<div class="track" data-v="${id}"><button role="radio" aria-checked="false"><span class="dot"></span><b>${t('music_' + id)}</b><span class="s"></span></button>${id === 'none' ? '' : `<button class="text-btn" data-side="${id}"></button>`}</div>`).join('');
   syncControls();

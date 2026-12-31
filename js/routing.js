@@ -29,7 +29,7 @@ async function osrm(profile, a, b) {
 
 /* ---- shipping lanes (Eurostat SeaRoute marine network) ---- */
 let sea = null;
-const loadSea = () => (sea ||= fetch('data/marnet.json').then(r => r.json()).then(buildSeaGraph).catch(e => { sea = null; throw e; }));
+const loadSea = () => (sea ||= fetch('./data/marnet.json').then(r => r.json()).then(buildSeaGraph).catch(e => { sea = null; throw e; }));
 
 export function buildSeaGraph(geojson) {
   const nodes = new Map();
