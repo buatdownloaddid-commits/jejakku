@@ -24,7 +24,7 @@ let seen = {};
 const trace = debounce(async () => { await traceAll(); renderAll(); }, 250);
 const refilm = debounce(() => player.rebuild(), 160);
 // settings the film can take on without stopping, and those that only reframe it
-const EASY = ['title', 'subtitle', 'accent', 'typeface', 'labels', 'counter', 'countries', 'stats', 'glow', 'mapLabels', 'units', 'watermark', 'pace'], CUTS = ['camera', 'aspect'], SILENT = ['volume', 'res', 'fps', 'format'];
+const EASY = ['title', 'subtitle', 'accent', 'typeface', 'labels', 'counter', 'countries', 'stats', 'glow', 'mapLabels', 'units', 'watermark', 'pace'], CUTS = ['camera', 'aspect', 'duration', 'videoStyle'], SILENT = ['volume', 'res', 'fps', 'format'];
 function renderAll() { renderStops(); if (!P.on) { M.refreshTrip(); renderStrip(); } }
 
 on('change', ({ what, fit, opened }) => {

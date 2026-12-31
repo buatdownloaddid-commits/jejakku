@@ -40,18 +40,20 @@ export const STYLE_IDS = ['satellite', 'paper', 'midnight', 'sage', 'terracotta'
 // v1 trips stored the style URL itself
 const LEGACY_STYLE = [[/voyager/, 'voyager'], [/dark-matter/, 'dark'], [/eclipse/, 'eclipse'], [/liberty/, 'liberty'], [/fiord/, 'fiord'], [/positron/, 'positron']];
 
+export const DURATION_MIN = 10, DURATION_MAX = 300, DURATION_DEFAULT = 45;
 export const ASPECTS = { '16:9': [1152, 648], '9:16': [540, 960], '1:1': [720, 720], '4:5': [648, 810] };
 export const DEFAULTS = Object.freeze({
   title: '', subtitle: '', watermark: '',
-  style: 'satellite', accent: '#38bdf8', typeface: 'modern',
+  style: 'satellite', accent: '#38bdf8', typeface: 'modern', videoStyle: 'cinematic',
   globe: false, terrain: false, roads: true, mapLabels: true,
-  camera: 'follow', pace: 1,
+  camera: 'follow', pace: 1, duration: DURATION_DEFAULT,
   labels: true, glow: true, counter: false, countries: true, stats: true, units: 'km',
   aspect: '16:9', res: 1080, fps: 30, format: 'mp4',
   music: 'none', volume: 0.8,
 });
 const ENUMS = {
-  style: STYLE_IDS, typeface: ['modern', 'editorial', 'expedition'], camera: ['follow', 'tilt', 'chase', 'overview'], units: ['km', 'mi'],
+  style: STYLE_IDS, typeface: ['modern', 'editorial', 'expedition'], videoStyle: ['cinematic', 'recap', 'minimal'],
+  camera: ['follow', 'tilt', 'chase', 'overview'], units: ['km', 'mi'],
   aspect: Object.keys(ASPECTS), res: [720, 1080, 2160], fps: [30, 60], format: ['mp4', 'webm'], music: ['none', 'drift', 'golden', 'night', 'summit', 'file'],
 };
 
@@ -66,6 +68,7 @@ export function normalizeSettings(src, base = DEFAULTS) {
   for (const [k, allowed] of Object.entries(ENUMS)) if (!allowed.includes(out[k])) out[k] = base[k];
   if (!/^#[0-9a-f]{6}$/i.test(out.accent)) out.accent = base.accent;
   out.pace = clamp(out.pace, 0.4, 2.2) || 1;
+  out.duration = Number.isFinite(out.duration) ? Math.round(clamp(out.duration, DURATION_MIN, DURATION_MAX)) : base.duration;
   out.volume = Number.isFinite(out.volume) ? clamp(out.volume, 0, 1) : base.volume;
   for (const k of ['title', 'subtitle', 'watermark']) out[k] = out[k].slice(0, 120);
   return out;

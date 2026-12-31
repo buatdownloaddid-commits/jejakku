@@ -1,7 +1,7 @@
 // The Trip tab: title, search, the stop list and its editors.
 import { $, $$, clamp, debounce, esc, sleep, titleFromFile } from './util.js';
 import { flip, glide, leave, unfold } from './motion.js';
-import { S, SAMPLES, change, emit, on, openBlank, openGeoJSON, openSample, openTrip, loadTrip, undo } from './store.js';
+import { S, SAMPLES, change, emit, loadLastDuration, on, openBlank, openGeoJSON, openSample, openTrip, loadTrip, undo } from './store.js';
 import { MODES, NOTE_MAX, PHOTO_MAX, makeStop, normalizeSettings, parseTrip, sample, toGeoJSON } from './model.js';
 import { countryAt, countryName, isInland } from './countries.js';
 import { haversine } from './geo.js';
@@ -357,7 +357,7 @@ function rebuildFromTimeline({ initial = false } = {}) {
   }
   const title = t('tl_title', { year: result.year });
   const settings = initial
-    ? normalizeSettings({ title, style: 'satellite', aspect: '9:16' })
+    ? normalizeSettings({ title, style: 'satellite', aspect: '9:16', videoStyle: 'recap', duration: loadLastDuration() })
     : normalizeSettings({ ...S.settings, title });
   openTrip({ stops: result.stops, settings });
 }

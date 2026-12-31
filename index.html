@@ -141,6 +141,9 @@
 
       <!-- Look -->
       <section data-pane="look" role="tabpanel" hidden>
+        <h2 data-t="video_style"></h2>
+        <div class="vstyles" data-seg="videoStyle"></div>
+
         <h2 data-t="map_style"></h2>
         <div id="styles" class="styles" role="radiogroup"></div>
 
@@ -176,8 +179,23 @@
         <h2 data-t="frame"></h2>
         <div class="frames" data-seg="aspect"></div>
 
-        <h2 class="with-value"><span data-t="pace"></span><output id="pace-now" class="num"></output></h2>
-        <div class="slider"><input type="range" id="pace" min="0.5" max="1.8" step="0.05" /><div><span data-t="pace_slow"></span><span data-t="pace_fast"></span></div></div>
+        <h2 class="with-value"><span data-t="duration"></span><output id="pace-now" class="num"></output></h2>
+        <div class="dur-control">
+          <input type="range" id="duration" min="10" max="300" step="1" data-t-name="duration" />
+          <div class="dur-input-row">
+            <input type="number" id="duration-input" min="10" max="300" step="1" inputmode="numeric" data-t-name="duration" />
+            <span data-t="duration_unit"></span>
+          </div>
+          <p class="dur-fmt num" id="duration-fmt"></p>
+          <div class="dur-presets" role="group" data-t-name="duration">
+            <button type="button" data-dur="15">15</button>
+            <button type="button" data-dur="30">30</button>
+            <button type="button" data-dur="45">45</button>
+            <button type="button" data-dur="60">60</button>
+            <button type="button" data-dur="90">90</button>
+          </div>
+          <p class="hint dur-hint" id="duration-hint" hidden></p>
+        </div>
 
         <h2 data-t="soundtrack"></h2>
         <div id="tracks" class="tracks" role="radiogroup"></div>

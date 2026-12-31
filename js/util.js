@@ -42,6 +42,14 @@ export function timecode(ms, tenth = false) {
   return tenth ? `${m}:${(Math.floor(r * 10) / 10).toFixed(1).padStart(4, '0')}` : `${m}:${String(Math.floor(r)).padStart(2, '0')}`;
 }
 
+// Indonesian duration readout, e.g. 75 → "75 detik = 1 menit 15 detik"
+export function formatDurationId(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 60) return `${s} detik`;
+  const m = Math.floor(s / 60), r = s % 60;
+  return r ? `${s} detik = ${m} menit ${r} detik` : `${s} detik = ${m} menit`;
+}
+
 export function fileSlug(name) {
   return (name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'jejakku';
 }

@@ -9,7 +9,7 @@ import { rankPlaces } from '../js/places.js';
 import { labelSides } from '../js/scene.js';
 import { STRINGS, t } from '../js/strings.js';
 import { balanceLines, wrapLines } from '../js/text.js';
-import { fileSlug, timecode, titleFromFile } from '../js/util.js';
+import { fileSlug, formatDurationId, timecode, titleFromFile } from '../js/util.js';
 import { SAMPLES, migrateLegacySample } from '../js/store.js';
 import { readFileSync, readdirSync } from 'node:fs';
 
@@ -151,7 +151,7 @@ test('countries: inland, harbour and open-sea points', async () => {
   assert.equal(c.isInland(112.7521, -7.2575), false);  // Surabaya (port)
 });
 
-const { buildTimeline, frameAt, chapterTimes } = await import('../js/timeline.js');
+const { buildTimeline, frameAt, chapterTimes, parseStopMonth } = await import('../js/timeline.js');
 const demo = over => {
   const st = [['Lisbon', -9.14, 38.72], ['Madrid', -3.7, 40.42], ['Tokyo', 139.77, 35.68], ['LA', -118.24, 34.05]].map(([name, lng, lat], i) => model.makeStop({ name, lng, lat, mode: i > 1 ? 'plane' : 'car' }));
   st[1].note = 'A note'; st[2].photos = [{}, {}, {}];
@@ -474,4 +474,60 @@ test('local asset paths are relative, avoid hardcoded domains/repos, and match e
   checkFile('./vendor/mp4-muxer.mjs');
   checkFile('./vendor/webm-muxer.mjs');
 });
+
+test('custom duration & videoStyle normalize cleanly and format in Indonesian', () => {
+  assert.equal(model.normalizeSettings({}).duration, 45);
+  assert.equal(model.normalizeSettings({ duration: 3 }).duration, 10);
+  assert.equal(model.normalizeSettings({ duration: 999 }).duration, 300);
+  assert.equal(model.normalizeSettings({ duration: 74.6 }).duration, 75);
+  assert.equal(model.normalizeSettings({ duration: 'abc' }).duration, 45);
+  assert.equal(model.normalizeSettings({}).videoStyle, 'cinematic');
+  assert.equal(model.normalizeSettings({ videoStyle: 'recap' }).videoStyle, 'recap');
+  assert.equal(model.normalizeSettings({ videoStyle: 'minimal' }).videoStyle, 'minimal');
+  assert.equal(model.normalizeSettings({ videoStyle: 'invalid' }).videoStyle, 'cinematic');
+  assert.equal(formatDurationId(45), '45 detik');
+  assert.equal(formatDurationId(60), '60 detik = 1 menit');
+  assert.equal(formatDurationId(75), '75 detik = 1 menit 15 detik');
+});
+
+test('buildTimeline scales exactly to custom duration and preserves relative leg lengths', () => {
+  const st = [
+    model.makeStop({ name: 'Januari 2026', lng: 110.4167, lat: -6.9667, date: '2 Jan 2026', mode: 'car' }),
+    model.makeStop({ name: 'Januari 2026', lng: 110.8243, lat: -7.5755, date: '10 Jan 2026', mode: 'car' }), // short ~79 km
+    model.makeStop({ name: 'Februari 2026', lng: 115.2126, lat: -8.6705, date: '5 Feb 2026', mode: 'plane' }), // long ~500 km
+  ];
+  const legs = [
+    { coords: [[-0, 0]], km: 79, mode: 'car' },
+    { coords: [[-0, 0]], km: 500, mode: 'plane' },
+  ].map((_, i) => {
+    const c = geo.greatCircle([st[i].lng, st[i].lat], [st[i + 1].lng, st[i + 1].lat]);
+    return { coords: c, km: geo.pathKm(c), mode: st[i + 1].mode };
+  });
+
+  for (const dur of [15, 45, 75, 120]) {
+    const tl = buildTimeline({ stops: st, legs, settings: model.normalizeSettings({ title: 'Perjalanan 2026', duration: dur, videoStyle: 'recap' }) });
+    near(tl.total, dur * 1000, 0.5);
+    assert.equal(tl.segs.at(-1).end, dur * 1000);
+    const travels = tl.segs.filter(s => s.type === 'travel');
+    assert.ok(travels[1].end - travels[1].start > travels[0].end - travels[0].start, 'longer leg should take longer');
+    // Monthly buckets sum exactly to total distance
+    near(tl.months.reduce((a, m) => a + m.km, 0), tl.km.at(-1), 1e-6);
+    assert.deepEqual(tl.months.map(m => m.label), ['Januari 2026', 'Februari 2026']);
+    near(tl.months[0].km, legs[0].km, 1e-6);
+    near(tl.months[1].km, legs[1].km, 1e-6);
+    // Closing frame exposes stats even when settings.stats is false in recap mode
+    const endF = frameAt(tl, tl.total - 10);
+    assert.ok(endF.stats);
+    near(endF.month.cumulative, tl.km.at(-1), 1e-6);
+  }
+});
+
+test('parseStopMonth extracts Indonesian, English, and ISO months', () => {
+  assert.deepEqual(parseStopMonth({ name: 'Januari 2026', date: '' }), { key: '2026-01', year: 2026, month: 1, label: 'Januari 2026' });
+  assert.deepEqual(parseStopMonth({ name: 'Borobudur', date: '5 Agu 2026' }), { key: '2026-08', year: 2026, month: 8, label: 'Agustus 2026' });
+  assert.deepEqual(parseStopMonth({ name: 'Stop', date: '2026-03-14' }), { key: '2026-03', year: 2026, month: 3, label: 'Maret 2026' });
+  assert.deepEqual(parseStopMonth({ name: 'Bali', date: '12 Mei' }), { key: 'm-05', year: null, month: 5, label: 'Mei' });
+  assert.equal(parseStopMonth({ name: 'Jakarta', date: '' }), null);
+});
+
 

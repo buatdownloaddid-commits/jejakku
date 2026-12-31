@@ -1,7 +1,7 @@
 // The Look and Video tabs: every control reads from and writes to S.settings.
-import { $, $$, clamp, timecode } from './util.js';
-import { S, change, on } from './store.js';
-import { ASPECTS, STYLE_IDS } from './model.js';
+import { $, $$, clamp, formatDurationId, timecode } from './util.js';
+import { S, change, on, saveLastDuration } from './store.js';
+import { ASPECTS, DURATION_MAX, DURATION_MIN, STYLE_IDS } from './model.js';
 import { STYLE_NAMES } from './styles.js';
 import { t } from './strings.js';
 import { P } from './player.js';
@@ -10,6 +10,11 @@ import * as audio from './audio.js';
 import { openPicker } from './color.js';
 
 const ACCENTS = ['#38bdf8', '#2563eb', '#60a5fa', '#22d3ee', '#34d399', '#a78bfa', '#f59e0b'];
+const VSTYLE_ICONS = {
+  cinematic: '<rect x="4" y="4" width="36" height="20" rx="3" opacity=".35"/><path d="M9 19 C16 19 20 9 33 9" stroke-dasharray="2.5 2.5"/><rect x="8" y="19" width="12" height="2" rx="1" fill="currentColor" stroke="none"/>',
+  recap: '<rect x="13" y="2" width="18" height="24" rx="3" opacity=".35"/><rect x="16" y="5" width="12" height="5" rx="1.5" fill="currentColor" stroke="none"/><path d="M16 17 C19 14 23 19 28 13"/>',
+  minimal: '<rect x="4" y="4" width="36" height="20" rx="3" opacity=".35"/><path d="M9 18 C17 18 22 9 35 10"/>',
+};
 const CAMS = {
   follow: '<rect x="4" y="3" width="36" height="22" rx="3" opacity=".35"/><path d="M9 20 C18 20 20 8 35 8" stroke-dasharray="2.5 3"/><circle cx="22" cy="14" r="3" fill="currentColor" stroke="none"/>',
   tilt: '<path d="M11 5 H33 L41 24 H3 Z" opacity=".35"/><path d="M11 20 C18 19 20 11 31 9" stroke-dasharray="2.5 3"/><circle cx="21" cy="14.5" r="3" fill="currentColor" stroke="none"/>',
@@ -17,6 +22,7 @@ const CAMS = {
   overview: '<circle cx="22" cy="14" r="11" opacity=".35"/><path d="M14 18 C18 9 24 19 30 10" /><circle cx="14" cy="18" r="2" fill="currentColor" stroke="none"/><circle cx="30" cy="10" r="2" fill="currentColor" stroke="none"/>',
 };
 const SEG = {
+  videoStyle: () => Object.entries(VSTYLE_ICONS).map(([v, d]) => [v, `<svg viewBox="0 0 44 28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>${t('vstyle_' + v)}`]),
   camera: () => Object.entries(CAMS).map(([v, d]) => [v, `<svg viewBox="0 0 44 28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>${t('cam_' + v)}`]),
   typeface: () => ['modern', 'editorial', 'expedition'].map(v => [v, `<b>Aa</b>${t('face_' + v)}`]),
   units: () => ['km', 'mi'].map(v => [v, t(v)]),
@@ -59,7 +65,10 @@ export function syncControls() {
     row.classList.toggle('live', auditioning === id);
   }
   const range = (el, v) => { el.value = v; el.style.setProperty('--p', `${(v - el.min) / (el.max - el.min) * 100}%`); };
-  range($('#pace'), s.pace); range($('#volume'), s.volume);
+  range($('#duration'), s.duration); range($('#volume'), s.volume);
+  if (document.activeElement !== $('#duration-input')) $('#duration-input').value = s.duration;
+  $('#duration-fmt').textContent = formatDurationId(s.duration);
+  for (const b of $$('.dur-presets button')) b.classList.toggle('on', Number(b.dataset.dur) === s.duration);
   $('#volume-now').textContent = `${Math.round(s.volume * 100)}%`;
   $('#volume-row').hidden = s.music === 'none';
   if (document.activeElement !== $('#watermark')) $('#watermark').value = s.watermark;
@@ -85,7 +94,17 @@ async function audition(id) {
 
 export function initControls() {
   renderControls();
-  for (const box of $$('[data-seg]')) box.onclick = e => { const b = e.target.closest('button'); if (b) set(box.dataset.seg, typeof S.settings[box.dataset.seg] === 'number' ? +b.dataset.v : b.dataset.v); };
+  for (const box of $$('[data-seg]')) box.onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const k = box.dataset.seg;
+    const v = typeof S.settings[k] === 'number' ? +b.dataset.v : b.dataset.v;
+    if (k === 'videoStyle' && v === 'recap' && S.settings.videoStyle !== 'recap') {
+      change(() => { S.settings.videoStyle = 'recap'; S.settings.style = 'satellite'; S.settings.aspect = '9:16'; }, { what: 'look' });
+      return;
+    }
+    set(k, v);
+  };
   for (const el of $$('[data-set]')) el.onchange = () => set(el.dataset.set, el.checked);
   $('#styles').onclick = e => { const b = e.target.closest('button'); if (b) set('style', b.dataset.v); };
   $('#swatches').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.v !== 'custom') return set('accent', b.dataset.v); openPicker(b, S.settings.accent, hex => set('accent', hex, 'accent')); };
@@ -95,9 +114,62 @@ export function initControls() {
     if (side || (id === 'file' && !S.music)) return $('#file-music').click();
     if (id) set('music', id);
   };
-  $('#pace').oninput = e => set('pace', clamp(+e.target.value, 0.5, 1.8), 'pace');
+
+  const hintEl = $('#duration-hint');
+  const durInput = $('#duration-input');
+  const applyDuration = (sec, { showClampHint = false } = {}) => {
+    const v = Math.round(clamp(sec, DURATION_MIN, DURATION_MAX));
+    saveLastDuration(v);
+    set('duration', v, 'duration');
+    if (showClampHint) {
+      hintEl.textContent = t('duration_hint_range', { n: v });
+      hintEl.hidden = false;
+    } else {
+      hintEl.hidden = true;
+    }
+    return v;
+  };
+  $('#duration').oninput = e => {
+    const v = applyDuration(+e.target.value);
+    durInput.value = v;
+  };
+  $('#duration').ondblclick = () => {
+    const v = applyDuration(45);
+    durInput.value = v;
+  };
+  durInput.oninput = () => {
+    if (durInput.value === '') return;
+    const raw = Number(durInput.value);
+    if (!Number.isFinite(raw)) return;
+    if (raw > DURATION_MAX) {
+      const v = applyDuration(raw, { showClampHint: true });
+      durInput.value = v;
+    } else if (raw >= DURATION_MIN) {
+      applyDuration(raw);
+    }
+  };
+  const commitDurInput = () => {
+    const raw = Number(durInput.value);
+    if (!Number.isFinite(raw) || durInput.value.trim() === '') {
+      const v = applyDuration(S.settings.duration, { showClampHint: false });
+      durInput.value = v;
+      return;
+    }
+    const clamped = raw < DURATION_MIN || raw > DURATION_MAX;
+    const v = applyDuration(raw, { showClampHint: clamped });
+    durInput.value = v;
+  };
+  durInput.onchange = commitDurInput;
+  durInput.onblur = commitDurInput;
+  for (const b of $$('.dur-presets button')) {
+    b.onclick = () => {
+      const v = applyDuration(+b.dataset.dur);
+      durInput.value = v;
+    };
+  }
+
   $('#volume').oninput = e => { set('volume', +e.target.value, 'volume'); audio.setVolume(+e.target.value); };
-  $('#pace').ondblclick = () => set('pace', 1); $('#volume').ondblclick = () => { set('volume', 0.8); audio.setVolume(0.8); };      // back to normal
+  $('#volume').ondblclick = () => { set('volume', 0.8); audio.setVolume(0.8); };      // back to normal
   $('#watermark').oninput = e => set('watermark', e.target.value, 'watermark');
   on('player', () => { if (auditioning && P.playing) { auditioning = null; syncControls(); } });
 }

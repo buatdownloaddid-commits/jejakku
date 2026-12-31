@@ -92,6 +92,17 @@ export const STRINGS = {
   tl_empty_period: 'Tidak ada titik lokasi pada periode yang dipilih.',
   tl_invalid_json: 'Berkas JSON tidak valid. Pastikan berkas Timeline.json berasal dari Google Maps Android.',
   tl_close: 'Tutup filter Timeline',
+
+  video_style: 'Gaya video',
+  vstyle_cinematic: 'Sinematik',
+  vstyle_recap: 'Rekap Bulanan',
+  vstyle_minimal: 'Minimal',
+  duration: 'Durasi video',
+  duration_unit: 'detik',
+  duration_hint_range: 'Rentang 10–300 detik. Disesuaikan otomatis ke {n} detik.',
+  recap_total: 'Total {d}',
+  recap_monthly: 'Ringkasan per bulan',
+  recap_no_month: 'Perjalanan',
 };
 
 export function t(key, vars) {

@@ -1,6 +1,6 @@
 // The open trip, its undo history, and autosave.
 import { uid, debounce } from './util.js';
-import { DEFAULTS, NOTE_MAX, makeStop, normalizeSettings, normalizeStop, fromGeoJSON } from './model.js';
+import { DEFAULTS, DURATION_DEFAULT, DURATION_MAX, DURATION_MIN, NOTE_MAX, makeStop, normalizeSettings, normalizeStop, fromGeoJSON } from './model.js';
 import * as db from './db.js';
 import { photoFromBlob, photoFromDataURL } from './photos.js';
 
@@ -168,11 +168,26 @@ export const SAMPLES = {
     ],
   }),
 };
+const LAST_DUR_KEY = 'jejakku:duration';
+export function loadLastDuration() {
+  try {
+    const v = Number(localStorage.getItem(LAST_DUR_KEY));
+    if (Number.isFinite(v) && v >= DURATION_MIN && v <= DURATION_MAX) return Math.round(v);
+  } catch { /* storage blocked */ }
+  return DURATION_DEFAULT;
+}
+export function saveLastDuration(sec) {
+  try {
+    const v = Math.round(Math.max(DURATION_MIN, Math.min(DURATION_MAX, Number(sec) || DURATION_DEFAULT)));
+    localStorage.setItem(LAST_DUR_KEY, String(v));
+  } catch { /* storage blocked */ }
+}
+
 export function openSample(name) {
   const { settings, stops } = SAMPLES[name]();
-  openTrip({ stops, settings: normalizeSettings(settings) });
+  openTrip({ stops, settings: normalizeSettings({ duration: loadLastDuration(), ...settings }) });
 }
-export const openBlank = () => openTrip({ stops: [], settings: { ...DEFAULTS } });
+export const openBlank = () => openTrip({ stops: [], settings: { ...DEFAULTS, duration: loadLastDuration() } });
 
 // Last open trip → most recent trip → the v1 autosave → a sample.
 export async function boot() {

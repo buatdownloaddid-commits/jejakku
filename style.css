@@ -205,15 +205,29 @@ body[data-face=expedition] #title { font: 700 32px/1.02 "Barlow Condensed", var(
 .styles button:hover { color: var(--text); }
 .styles button[aria-checked=true] { color: var(--text); font-weight: 600; }
 .styles button[aria-checked=true] img { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
-.cams, .faces, .frames { display: grid; gap: 8px; }
+.vstyles, .cams, .faces, .frames { display: grid; gap: 8px; }
+.vstyles { grid-template-columns: repeat(3, 1fr); }
 .cams { grid-template-columns: repeat(4, 1fr); }
 .faces { grid-template-columns: repeat(3, 1fr); }
 .frames { grid-template-columns: repeat(4, 1fr); }
-.cams button, .faces button, .frames button { border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text-3); font-size: 12.5px; padding: 11px 6px 9px; display: flex; flex-direction: column; align-items: center; gap: 8px; transition: background .18s, border-color .18s, color .18s, transform .12s var(--ease); }
-.cams button:active, .faces button:active, .frames button:active { transform: scale(.97); }
-.cams button:hover, .faces button:hover, .frames button:hover { background: var(--hover); color: var(--text); }
+.vstyles button, .cams button, .faces button, .frames button { border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text-3); font-size: 12px; padding: 11px 6px 9px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; transition: background .18s, border-color .18s, color .18s, transform .12s var(--ease); }
+.vstyles button:active, .cams button:active, .faces button:active, .frames button:active { transform: scale(.97); }
+.vstyles button:hover, .cams button:hover, .faces button:hover, .frames button:hover { background: var(--hover); color: var(--text); }
 [data-seg] button[aria-checked=true] { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, var(--raised)); }
-.cams svg { width: 44px; height: 28px; }
+.vstyles svg, .cams svg { width: 44px; height: 28px; }
+.dur-control { display: grid; gap: 9px; }
+.dur-input-row { display: flex; align-items: center; gap: 8px; }
+.dur-input-row input[type=number] { width: 88px; height: 34px; padding: 0 10px; border-radius: 8px; background: var(--sunk); border: 1px solid var(--line); color: var(--text); font: 600 13.5px var(--mono); text-align: center; transition: border-color .15s; -moz-appearance: textfield; }
+.dur-input-row input[type=number]:focus { border-color: var(--accent); }
+.dur-input-row input[type=number]::-webkit-outer-spin-button,
+.dur-input-row input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.dur-input-row span { color: var(--text-3); font-size: 13px; }
+.dur-fmt { color: var(--text-2); font-size: 12px; line-height: 1.3; margin-top: -2px; }
+.dur-presets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 2px; }
+.dur-presets button { height: 30px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line); color: var(--text-2); font: 600 12px var(--mono); text-align: center; transition: background .15s, border-color .15s, color .15s; }
+.dur-presets button:hover { background: var(--hover); color: var(--text); border-color: var(--line-2); }
+.dur-presets button.on { background: color-mix(in srgb, var(--accent) 16%, var(--raised)); border-color: var(--accent); color: var(--text); }
+.dur-hint { margin-top: 0; color: var(--accent); font-size: 12px; }
 .faces b { font-size: 24px; line-height: 28px; height: 28px; font-weight: 700; color: var(--text); }
 .faces [data-v=modern] b { font-family: "Bricolage Grotesque"; letter-spacing: -.02em; }
 .faces [data-v=editorial] b { font: 400 29px/28px "Instrument Serif"; }
