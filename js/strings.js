@@ -88,7 +88,7 @@ export const STRINGS = {
   tl_points: 'Titik dibaca',
   tl_stops: 'Perhentian dibuat',
   tl_distance: 'Jarak total',
-  tl_title: 'Perjalanan Saya {year}',
+  tl_title: 'Perjalanan {year}',
   tl_empty_period: 'Tidak ada titik lokasi pada periode yang dipilih.',
   tl_invalid_json: 'Berkas JSON tidak valid. Pastikan berkas Timeline.json berasal dari Google Maps Android.',
   tl_close: 'Tutup filter Timeline',
@@ -112,6 +112,18 @@ export const STRINGS = {
   fullscreen_short: 'Layar Penuh',
   exit_fullscreen: 'Keluar Layar Penuh',
   tl_audit_title: 'Rincian Audit Data Timeline.json',
+  tl_legacy_warn: 'Data proyek ini versi lama. Impor ulang Timeline.json untuk mendapatkan semua perjalanan.',
+  tl_reimport: 'Impor ulang Timeline.json',
+  tl_summary_menu: 'Ringkasan impor Timeline',
+  tl_summary_title: 'Ringkasan Impor Timeline {year}',
+  tl_summary_continue: 'Lanjut ke Editor',
+  tl_sum_segments: 'semanticSegments',
+  tl_sum_kept: 'Segmen disimpan',
+  tl_sum_km: 'Total jarak',
+  tl_sum_places: 'Tempat unik',
+  tl_sum_month: 'Bulan',
+  tl_sum_trips: 'Segmen',
+  tl_sum_dist: 'Jarak',
 };
 
 export function t(key, vars) {

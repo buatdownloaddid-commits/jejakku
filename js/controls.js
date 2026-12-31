@@ -1,7 +1,7 @@
 // The Look and Video tabs: every control reads from and writes to S.settings.
 import { $, $$, clamp, formatDurationId, timecode } from './util.js';
 import { S, change, on, saveLastDuration } from './store.js';
-import { ASPECTS, DURATION_MAX, DURATION_MIN, STYLE_IDS } from './model.js';
+import { ASPECTS, DURATION_DEFAULT, DURATION_MAX, DURATION_MIN, STYLE_IDS } from './model.js';
 import { STYLE_NAMES } from './styles.js';
 import { t } from './strings.js';
 import { P } from './player.js';
@@ -101,7 +101,18 @@ export function initControls() {
     const k = box.dataset.seg;
     const v = typeof S.settings[k] === 'number' ? +b.dataset.v : b.dataset.v;
     if (k === 'videoStyle' && (v === 'recap' || v === 'journey') && S.settings.videoStyle !== v) {
-      change(() => { S.settings.videoStyle = v; S.settings.style = 'satellite'; S.settings.aspect = '9:16'; }, { what: 'look' });
+      change(() => {
+        S.settings.videoStyle = v;
+        S.settings.style = 'satellite';
+        S.settings.aspect = '9:16';
+        if (v === 'journey') {
+          if (S.settings.duration === DURATION_DEFAULT || (!S.timelineData?.legs?.length && S.settings.duration > 90)) {
+            S.settings.duration = 60;
+          }
+          const m = String(S.settings.title || '').match(/^Perjalanan\s+Saya\s+(\d{4})$/i);
+          if (m) S.settings.title = t('journey_title', { year: m[1] });
+        }
+      }, { what: 'look' });
       return;
     }
     set(k, v);

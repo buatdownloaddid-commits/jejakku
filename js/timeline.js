@@ -741,8 +741,8 @@ function buildJourneyTimeline({ stops, legs, settings, visited = [], timelineDat
 
   sourceLegs.sort((a, b) => a.startMsRaw - b.startMsRaw || a.endMsRaw - b.endMsRaw || a.index - b.index);
 
-  // Custom duration (default 30s on Timeline import), closing = last 3s (1.5s slide + 1.5s hold)
-  const targetSec = Number.isFinite(settings.duration) ? clamp(Math.round(settings.duration), 10, 300) : 30;
+  // Custom duration (default 60s = 1 minute), closing = last 3s (1.5s slide + 1.5s hold)
+  const targetSec = Number.isFinite(settings.duration) ? clamp(Math.round(settings.duration), 10, 300) : 60;
   const totalMs = targetSec * 1000;
   const closingMs = Math.min(3000, totalMs * 0.3);
   const activeMs = Math.max(1000, totalMs - closingMs);
@@ -786,18 +786,21 @@ function buildJourneyTimeline({ stops, legs, settings, visited = [], timelineDat
     return activeMs;
   };
 
-  // Permanent white stop dots from 500m-clustered visits
+  // Permanent white stop dots from >=30m visits clustered in 1.5 km radius, center colored by first visit month
   const dotSources = timelineData?.uniquePlaces?.length
     ? timelineData.uniquePlaces
     : sourceStops.map(s => ({ lng: s.lng, lat: s.lat, firstMs: s.ms, monthIndex: s.monthIndex, name: s.name }));
-  const stopDots = dotSources.map(p => ({
-    lng: p.lng,
-    lat: p.lat,
-    monthIndex: clamp(p.monthIndex || 0, 0, 11),
-    color: '#ffffff',
-    firstMs: clamp(mapRawToPlayback(p.firstMs ?? p.ms ?? 0), 0, activeMs - 10),
-    name: p.name || '',
-  })).sort((a, b) => a.firstMs - b.firstMs);
+  const stopDots = dotSources.map(p => {
+    const mIdx = clamp(p.monthIndex || 0, 0, 11);
+    return {
+      lng: p.lng,
+      lat: p.lat,
+      monthIndex: mIdx,
+      color: RECAP_MONTH_COLORS[mIdx] || '#38bdf8',
+      firstMs: clamp(mapRawToPlayback(p.firstMs ?? p.ms ?? 0), 0, activeMs - 10),
+      name: p.name || '',
+    };
+  }).sort((a, b) => a.firstMs - b.firstMs);
 
   // Place label pills on visit arrival: fade ~1.2s, max 2 simultaneously, 2000ms same-name cooldown
   const pillDur = clamp(activeMs * 0.055, 1150, 1650);
@@ -850,6 +853,13 @@ function buildJourneyTimeline({ stops, legs, settings, visited = [], timelineDat
     if (l.startMs < jm.startMs) jm.startMs = l.startMs;
     if (l.endMs > jm.endMs) jm.endMs = l.endMs;
   }
+  const monthSpans = [];
+  for (const l of journeyLegs) {
+    const last = monthSpans[monthSpans.length - 1];
+    if (!last) monthSpans.push({ monthIndex: l.monthIndex, startMs: 0 });
+    else if (last.monthIndex !== l.monthIndex) monthSpans.push({ monthIndex: l.monthIndex, startMs: l.startMs });
+  }
+  if (!monthSpans.length) monthSpans.push({ monthIndex: 0, startMs: 0 });
 
   // Camera framing: 14% margin, cumulative bbox + active head, caps 0.10 zoom/s, 2% pan/s, pitch 0, bearing 0
   const pad14 = { l: w * 0.14, r: w * 0.14, t: h * 0.14, b: h * 0.14 };
@@ -1000,6 +1010,7 @@ function buildJourneyTimeline({ stops, legs, settings, visited = [], timelineDat
       year,
       legs: journeyLegs,
       months: journeyMonths,
+      monthSpans,
       stopDots,
       pillSchedule,
       totalKm,
@@ -1100,6 +1111,35 @@ function journeyFrameAt(tl, ms) {
     }
   }
 
+  // Month crossfade (300ms pure-time transition whenever active month changes)
+  const MONTH_FADE_MS = 300;
+  const spans = j.monthSpans || [{ monthIndex, startMs: 0 }];
+  let spanIdx = 0;
+  for (let k = 1; k < spans.length; k++) {
+    if (t >= spans[k].startMs) spanIdx = k;
+    else break;
+  }
+  const activeSpan = spans[spanIdx];
+  const activeMonthIndex = activeSpan ? activeSpan.monthIndex : monthIndex;
+  const monthName = RECAP_MONTH_FULL[activeMonthIndex] || '';
+  const monthColor = RECAP_MONTH_COLORS[activeMonthIndex] || '#38bdf8';
+  let prevMonthIndex = null;
+  let prevMonthName = '';
+  let prevMonthColor = monthColor;
+  let monthAlpha = 1;
+  let prevMonthAlpha = 0;
+  if (spanIdx > 0 && activeSpan && t - activeSpan.startMs < MONTH_FADE_MS) {
+    const u = clamp((t - activeSpan.startMs) / MONTH_FADE_MS, 0, 1);
+    const prevSpan = spans[spanIdx - 1];
+    if (prevSpan && prevSpan.monthIndex !== activeMonthIndex) {
+      prevMonthIndex = prevSpan.monthIndex;
+      prevMonthName = RECAP_MONTH_FULL[prevMonthIndex] || '';
+      prevMonthColor = RECAP_MONTH_COLORS[prevMonthIndex] || monthColor;
+      monthAlpha = u;
+      prevMonthAlpha = 1 - u;
+    }
+  }
+
   return {
     t,
     seg: isClosing ? 'end' : 'travel',
@@ -1120,7 +1160,14 @@ function journeyFrameAt(tl, ms) {
     journey: {
       year: j.year,
       dateLabel,
-      monthIndex,
+      monthIndex: activeMonthIndex,
+      monthName,
+      monthColor,
+      monthAlpha,
+      prevMonthIndex,
+      prevMonthName,
+      prevMonthColor,
+      prevMonthAlpha,
       cumulativeKm,
       drawnSegments,
       visibleDots,

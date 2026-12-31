@@ -10,7 +10,8 @@ import { distance } from './scene.js';
 import { svgIcon } from './icons.js';
 import { t } from './strings.js';
 import { openMenu, status, toast } from './menu.js';
-import { INDONESIAN_MONTHS, TimelineError, buildTimelineStops, clusterPhotos, formatTimelineAudit, isGoogleTimelineJSON, parseGPX, parseGoogleTimeline, parseKML, readExif } from './importers.js';
+import { INDONESIAN_MONTHS, TimelineError, buildTimelineStops, clusterPhotos, formatTimelineAudit, isGoogleTimelineJSON, isLegacyTimelineTrip, parseGPX, parseGoogleTimeline, parseKML, readExif } from './importers.js';
+import { RECAP_MONTH_COLORS } from './timeline.js';
 import { photoFromBlob, toDataURL } from './photos.js';
 import { fileSlug, downloadBlob } from './util.js';
 import * as places from './places.js';
@@ -358,13 +359,77 @@ function renderTimelineAudit(audit, year) {
     ['distanceMeters total', `${fmtInt(audit.allActivityDistanceMeters)} m (${formatKm((audit.allActivityDistanceMeters || 0) / 1000)} km)`],
     ['Panjang timelinePath', `${formatKm(audit.rawTimelinePathKm)} km (tumpang tindih ${formatKm(audit.overlappingPathKm)} km, unik ${formatKm(audit.uncoveredPathKm)} km)`],
     ['Disimpan / Dibuang', `${fmtInt(audit.keptSegmentCount)} disimpan (${fmtInt(audit.activityCount)} activity + ${fmtInt(audit.uncoveredLegCount)} path) · dibuang: ${fmtInt(dropped.stationaryCount)} diam, ${fmtInt(dropped.zeroDistanceCount)} nol, ${fmtInt(dropped.outOfYearCount)} luar tahun`],
-    ['Hasil akhir', `${formatKm(audit.finalTotalKm)} km · ${fmtInt(audit.uniquePlaceCount)} tempat unik (radius 500 m)`],
+    ['Hasil akhir', `${formatKm(audit.finalTotalKm)} km · ${fmtInt(audit.uniquePlaceCount)} tempat unik (≥30 mnt, radius 1,5 km)`],
   ];
   el.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
 }
 
+function syncLegacyTimelineBanner() {
+  const warn = $('#tl-legacy-warn');
+  if (warn) warn.hidden = !isLegacyTimelineTrip(S);
+}
+
+export function showTimelineSummaryDialog({ mandatory = false } = {}) {
+  const td = S.timelineData;
+  const audit = td?.audit;
+  if (!audit) return false;
+  const formatted = formatTimelineAudit(audit, td.year);
+  if (!formatted) return false;
+
+  const dlg = $('#dlg-tl-summary');
+  if (!dlg) return false;
+  const fmtInt = n => Math.round(n || 0).toLocaleString('id-ID');
+  const sc = audit.segmentCounts || {};
+  const dropped = audit.dropped || {};
+  const droppedTotal = (dropped.stationaryCount || 0) + (dropped.zeroDistanceCount || 0) + (dropped.outOfYearCount || 0);
+
+  $('#tl-sum-heading').textContent = t('tl_summary_title', { year: td.year || '' });
+  $('#tl-sum-cards').innerHTML = [
+    {
+      label: t('tl_sum_segments'),
+      val: fmtInt(audit.totalSemanticSegments),
+      sub: `visit ${fmtInt(sc.visit)} · activity ${fmtInt(sc.activity)} · path ${fmtInt(sc.timelinePath)}`,
+    },
+    {
+      label: t('tl_sum_kept'),
+      val: fmtInt(audit.keptSegmentCount),
+      sub: `dibuang ${fmtInt(droppedTotal)} (${fmtInt(dropped.stationaryCount)} diam, ${fmtInt(dropped.zeroDistanceCount)} nol, ${fmtInt(dropped.outOfYearCount)} luar tahun)`,
+    },
+    {
+      label: t('tl_sum_km'),
+      val: `${formatKm(audit.finalTotalKm)} km`,
+      sub: `${fmtInt(audit.activityCount)} activity + ${fmtInt(audit.uncoveredLegCount)} path`,
+    },
+    {
+      label: t('tl_sum_places'),
+      val: fmtInt(audit.uniquePlaceCount),
+      sub: '≥30 mnt · radius 1,5 km',
+    },
+  ].map(c => `<div class="tl-sum-card"><span>${esc(c.label)}</span><b>${esc(c.val)}</b><small>${esc(c.sub)}</small></div>`).join('');
+
+  const typeLine = formatted.activityTypes.map(a => `${a.type}: ${fmtInt(a.count)}`).join(' · ') || '-';
+  const srcLine = `activity ${formatKm(audit.activityTotalKm)} km · timelinePath unik +${formatKm(audit.uncoveredPathKm)} km (tumpang tindih ${formatKm(audit.overlappingPathKm)} km diabaikan)`;
+  $('#tl-sum-extra').innerHTML =
+    `<div><b>Jenis activity:</b> ${esc(typeLine)}</div>` +
+    `<div><b>Sumber jarak:</b> ${esc(srcLine)}</div>`;
+
+  $('#tl-sum-months').innerHTML = INDONESIAN_MONTHS.map((name, i) => {
+    const km = formatted.monthlyKm[i] || 0;
+    const segs = formatted.monthlySegments[i] || 0;
+    const zeroCls = segs === 0 && km === 0 ? ' class="is-zero"' : '';
+    return `<tr${zeroCls}><td><span class="tl-m-dot" style="background:${RECAP_MONTH_COLORS[i]}"></span>${esc(name)}</td><td>${fmtInt(segs)}</td><td>${km > 0 ? esc(formatKm(km)) : '0'} km</td></tr>`;
+  }).join('');
+
+  $('#tl-sum-foot').innerHTML = `<tr><td>Total</td><td>${fmtInt(audit.keptSegmentCount)}</td><td>${esc(formatKm(audit.finalTotalKm))} km</td></tr>`;
+
+  dlg.dataset.mandatory = mandatory ? '1' : '0';
+  dlg.showModal();
+  $('#btn-tl-summary-ok')?.focus();
+  return true;
+}
+
 function rebuildFromTimeline({ initial = false } = {}) {
-  if (!importedTimeline) return;
+  if (!importedTimeline) return false;
   const year = Number($('#tl-year').value) || importedTimeline.years[0];
   const startMonth = $('#tl-start-month').value ? Number($('#tl-start-month').value) : null;
   const endMonth = $('#tl-end-month').value ? Number($('#tl-end-month').value) : null;
@@ -373,7 +438,7 @@ function rebuildFromTimeline({ initial = false } = {}) {
   renderTimelineAudit(result.journeyData?.audit, result.year);
   if (!result.stops.length && !result.journeyData?.legs?.length) {
     toast(t('tl_empty_period'));
-    return;
+    return false;
   }
   if (result.journeyData?.audit) {
     const formatted = formatTimelineAudit(result.journeyData.audit, result.year);
@@ -381,9 +446,10 @@ function rebuildFromTimeline({ initial = false } = {}) {
   }
   const title = t('journey_title', { year: result.year });
   const settings = initial
-    ? normalizeSettings({ title, style: 'satellite', aspect: '9:16', videoStyle: 'journey', duration: 30 })
+    ? normalizeSettings({ title, style: 'satellite', aspect: '9:16', videoStyle: 'journey', duration: 60 })
     : normalizeSettings({ ...S.settings, title });
   openTrip({ stops: result.stops, settings, timelineData: result.journeyData });
+  return true;
 }
 
 export async function importTimelineText(text, fileName = 'Timeline.json') {
@@ -394,7 +460,9 @@ export async function importTimelineText(text, fileName = 'Timeline.json') {
     $('#tl-file-name').textContent = fileName;
     fillTimelineSelectors(parsed.years, latestYear);
     $('#timeline-controls').hidden = false;
-    rebuildFromTimeline({ initial: true });
+    if (rebuildFromTimeline({ initial: true }) && S.timelineData?.audit) {
+      showTimelineSummaryDialog({ mandatory: true });
+    }
   } catch (e) {
     console.warn(e);
     toast(e instanceof TimelineError ? e.message : t('tl_invalid_json'), { ms: 6000 });
@@ -452,20 +520,23 @@ export function dropFiles(files) {
 async function tripsMenu() {
   const all = (await db.allTrips()).sort((a, b) => b.updated - a.updated);
   if (!all.some(r => r.id === S.id)) all.unshift({ id: S.id, name: S.settings.title, stops: S.stops });
+  const hasAudit = !!S.timelineData?.audit;
   openMenu({ key: 'trips', anchor: () => $('#btn-trips'), pick: async v => {
     const [kind, arg] = v.split(':');
     if (kind === 'open' && arg !== S.id) await loadTrip(arg);
+    else if (kind === 'tl-summary') showTimelineSummaryDialog({ mandatory: false });
     else if (kind === 'new') { openBlank(); $('#search').focus(); }
     else if (kind === 'sample') openSample(arg);
-    else if (kind === 'copy') openTrip({ stops: S.stops.map(s => ({ ...s, photos: [...s.photos] })), settings: { ...S.settings }, music: S.music });
+    else if (kind === 'copy') openTrip({ stops: S.stops.map(s => ({ ...s, photos: [...s.photos] })), settings: { ...S.settings }, music: S.music, timelineData: S.timelineData });
     else if (kind === 'delete') {
-      const gone = { id: S.id, stops: S.stops, settings: S.settings, music: S.music }, next = all.find(r => r.id !== gone.id);
+      const gone = { id: S.id, stops: S.stops, settings: S.settings, music: S.music, timelineData: S.timelineData }, next = all.find(r => r.id !== gone.id);
       if (next) await loadTrip(next.id); else openBlank();
       await db.deleteTrip(gone.id);
       toast(t('trip_deleted'), { action: t('undo'), run: () => openTrip(gone) });
     }
   } }, [
     { head: t('my_trips') }, ...all.slice(0, 12).map(r => ({ value: `open:${r.id}`, label: r.name || t('untitled'), hint: t('n_stops', { n: r.stops.length }), on: r.id === S.id })), { sep: 1 },
+    ...(hasAudit ? [{ value: 'tl-summary', label: t('tl_summary_menu'), icon: 'calendar' }] : []),
     { value: 'new', label: t('new_trip'), icon: 'plus' }, { value: 'copy', label: t('duplicate'), icon: 'copy' }, { value: 'delete', label: t('delete_trip'), icon: 'trash', danger: true },
     { head: t('samples') }, ...Object.entries(SAMPLES).map(([k, f]) => ({ value: `sample:${k}`, label: f().settings.title })),
   ]);
@@ -475,12 +546,21 @@ async function tripsMenu() {
 export function initTripPanel() {
   initSearch();
   $('#btn-trips').onclick = tripsMenu;
+  $('#btn-tl-reimport').onclick = () => $('#file-timeline').click();
   const grow = el => { if (!CSS.supports('field-sizing', 'content')) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } };
   const title = $('#title'), sub = $('#subtitle');
   title.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); title.blur(); } };
   title.oninput = () => { grow(title); change(() => { S.settings.title = title.value.replace(/\n/g, ' '); }, { key: 'title', what: 'look' }); };
   sub.oninput = () => change(() => { S.settings.subtitle = sub.value; }, { key: 'subtitle', what: 'look' });
-  on('change', () => { if (document.activeElement !== title) { title.value = S.settings.title; grow(title); } if (document.activeElement !== sub) sub.value = S.settings.subtitle; });
+  on('change', ({ opened } = {}) => {
+    if (document.activeElement !== title) { title.value = S.settings.title; grow(title); }
+    if (document.activeElement !== sub) sub.value = S.settings.subtitle;
+    syncLegacyTimelineBanner();
+    if (opened && isLegacyTimelineTrip(S)) {
+      toast(t('tl_legacy_warn'), { action: t('tl_reimport'), run: () => $('#file-timeline').click(), ms: 8000 });
+    }
+  });
+  syncLegacyTimelineBanner();
 
   const ol = $('#stops');
   ol.onclick = e => {

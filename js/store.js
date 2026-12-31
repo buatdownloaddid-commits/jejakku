@@ -125,7 +125,12 @@ export async function loadTrip(id, opts) {
     s.photos = (await Promise.all((raw.photos || []).map(b => photoFromBlob(b, { asIs: true }).catch(() => null)))).filter(Boolean);
     stops.push(s);
   }
-  openTrip({ id: rec.id, stops, settings: normalizeSettings(rec.settings), music: rec.music?.blob ? rec.music : null, timelineData: rec.timelineData || null }, opts);
+  const settings = normalizeSettings(rec.settings);
+  if (settings.videoStyle === 'journey') {
+    const m = String(settings.title || '').match(/^Perjalanan\s+Saya\s+(\d{4})$/i);
+    if (m) settings.title = `Perjalanan ${m[1]}`;
+  }
+  openTrip({ id: rec.id, stops, settings, music: rec.music?.blob ? rec.music : null, timelineData: rec.timelineData || null }, opts);
   return true;
 }
 

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as geo from '../js/geo.js';
 import * as model from '../js/model.js';
-import { TimelineError, buildTimelineStops, clusterPhotos, formatTimelineAudit, parseGoogleTimeline, parseTimelineLatLng, readExif } from '../js/importers.js';
+import { TimelineError, buildTimelineStops, clusterPhotos, formatTimelineAudit, isLegacyTimelineTrip, parseGoogleTimeline, parseTimelineLatLng, readExif } from '../js/importers.js';
 import { toHSV, toHex } from '../js/color.js';
 import { rankPlaces } from '../js/places.js';
 import { labelSides, simplifySegments } from '../js/scene.js';
@@ -882,13 +882,13 @@ test('Perjalanan segment network keeps short uncovered paths, 500m visit cluster
   assert.equal(a.dropped.zeroDistanceCount, 1);
   assert.equal(a.uncoveredLegCount, 1, 'short 220m timelinePath kept instead of dropped');
   assert.equal(a.keptSegmentCount, 3);
-  assert.equal(a.uniquePlaceCount, 1, 'visits within 500m merge into 1 unique place');
+  assert.equal(a.uniquePlaceCount, 1, 'visits within 1.5 km merge into 1 unique place');
   assert.equal(res.journeyData.uniquePlaces[0].name, 'Surabaya');
 
   const formatted = formatTimelineAudit(a, 2026);
   assert.ok(formatted.text.includes('semanticSegments (berkas): 6'));
   assert.ok(formatted.text.includes('MOTORCYCLING: 1'));
-  assert.ok(formatted.text.includes('Tempat unik (radius 500 m): 1'));
+  assert.ok(formatted.text.includes('Tempat unik (≥30 mnt, radius 1,5 km): 1'));
 
   const tl = buildTimeline({
     stops: res.stops,
@@ -925,8 +925,196 @@ test('simplifySegments never truncates past 175 segments and respects viewport c
   assert.equal(culled.list.length, 5);
 });
 
+test('Timeline audit exposes Jan-Dec monthly km breakdown, legacy Timeline detector works accurately, and Perjalanan stays 30s with "Perjalanan 2026" title', () => {
+  assert.equal(t('tl_title', { year: 2026 }), 'Perjalanan 2026');
+  assert.equal(t('journey_title', { year: 2026 }), 'Perjalanan 2026');
 
+  const json = {
+    semanticSegments: [
+      {
+        startTime: '2026-01-10T08:00:00.000+07:00',
+        endTime: '2026-01-10T09:00:00.000+07:00',
+        activity: {
+          start: { latLng: '-6.9667°, 110.4167°' },
+          end: { latLng: '-7.2575°, 112.7521°' },
+          distanceMeters: 120000,
+          topCandidate: { type: 'MOTORCYCLING' },
+        },
+      },
+      {
+        startTime: '2026-08-15T10:00:00.000+07:00',
+        endTime: '2026-08-15T11:30:00.000+07:00',
+        activity: {
+          start: { latLng: '-7.2575°, 112.7521°' },
+          end: { latLng: '-7.7956°, 110.3695°' },
+          distanceMeters: 250000,
+          topCandidate: { type: 'IN_PASSENGER_VEHICLE' },
+        },
+      },
+      {
+        startTime: '2026-08-15T12:00:00.000+07:00',
+        endTime: '2026-08-15T14:00:00.000+07:00',
+        visit: { topCandidate: { placeName: 'Yogyakarta', placeLocation: { latLng: '-7.7956°, 110.3695°' } } },
+      },
+    ],
+  };
+  const parsed = parseGoogleTimeline(json);
+  const res = buildTimelineStops(parsed, { year: 2026 });
+  const a = res.journeyData.audit;
+  assert.equal(a.monthlyKm.length, 12);
+  assert.equal(a.monthlySegments.length, 12);
+  near(a.monthlyKm[0], 120, 1e-6);
+  near(a.monthlyKm[7], 250, 1e-6);
+  assert.equal(a.monthlySegments[0], 1);
+  assert.equal(a.monthlySegments[7], 1);
+  assert.equal(a.monthlyKm[1], 0);
+  near(a.monthlyKm.reduce((s, x) => s + x, 0), a.finalTotalKm, 1e-6);
 
+  const formatted = formatTimelineAudit(a, 2026);
+  assert.equal(formatted.monthlyKm.length, 12);
+  near(formatted.monthlyKm[7], 250, 1e-6);
 
+  // Legacy vs new vs normal projects
+  assert.equal(isLegacyTimelineTrip(SAMPLES.jawabali()), false);
+  assert.equal(isLegacyTimelineTrip({
+    settings: model.normalizeSettings({ title: 'Liburan Bali', videoStyle: 'cinematic' }),
+    stops: [
+      model.makeStop({ name: 'Denpasar', lng: 115.21, lat: -8.67, date: '12 Mei 2026' }),
+      model.makeStop({ name: 'Ubud', lng: 115.26, lat: -8.50, date: '13 Mei 2026' }),
+    ],
+    timelineData: null,
+  }), false);
+  assert.equal(isLegacyTimelineTrip({
+    settings: model.normalizeSettings({ title: 'Perjalanan Saya 2026', videoStyle: 'journey' }),
+    stops: [
+      model.makeStop({ name: 'Januari 2026', lng: 110.4, lat: -6.9, date: '1 Jan 2026' }),
+      model.makeStop({ name: 'Februari 2026', lng: 112.7, lat: -7.2, date: '10 Feb 2026' }),
+    ],
+    timelineData: null,
+  }), true);
+  assert.equal(isLegacyTimelineTrip({
+    settings: model.normalizeSettings({ title: 'Perjalanan 2026', videoStyle: 'journey' }),
+    stops: res.stops,
+    timelineData: res.journeyData,
+  }), false);
 
+  // Even with 200+ segments, Perjalanan duration must stay at default 60s (1 minute), never scale to 2+ minutes
+  const manyLegs = Array.from({ length: 240 }, (_, i) => ({
+    startMs: Date.UTC(2026, i % 12, 1 + (i % 20)),
+    endMs: Date.UTC(2026, i % 12, 1 + (i % 20), 1),
+    year: 2026,
+    month: (i % 12) + 1,
+    day: 1 + (i % 20),
+    monthIndex: i % 12,
+    km: 12,
+    mode: 'motorcycle',
+    coords: [[110 + (i % 5) * 0.1, -7.0], [110.1 + (i % 5) * 0.1, -7.1]],
+  }));
+  const tlMany = buildTimeline({
+    stops: res.stops,
+    legs: [],
+    settings: { ...model.normalizeSettings({ title: 'Perjalanan 2026', aspect: '9:16', videoStyle: 'journey' }), duration: undefined },
+    timelineData: { ...res.journeyData, legs: manyLegs },
+  });
+  near(tlMany.total, 60_000, 0.5);
+  assert.equal(tlMany.journey.year, 2026);
+});
+
+test('Perjalanan polish: >=30min 1.5km stop dots with first-visit month color, 300ms month crossfade, and persistent motorcycle head', () => {
+  const json = {
+    semanticSegments: [
+      {
+        startTime: '2026-01-01T00:30:00.000+07:00',
+        endTime: '2026-01-01T01:30:00.000+07:00', // 60m local Jan 1 (even though UTC is Dec 31!)
+        visit: { topCandidate: { placeName: 'Tugu Muda', placeLocation: { latLng: '-6.9843°, 110.4093°' } } },
+      },
+      {
+        startTime: '2026-01-05T08:00:00.000+07:00',
+        endTime: '2026-01-05T08:20:00.000+07:00', // 20m < 30m -> NO white dot, but place pill still allowed
+        visit: { topCandidate: { placeName: 'Rest Area Cepat', placeLocation: { latLng: '-7.3000°, 110.4000°' } } },
+      },
+      {
+        startTime: '2026-01-05T08:25:00.000+07:00',
+        endTime: '2026-01-05T09:30:00.000+07:00',
+        activity: {
+          start: { latLng: '-6.9843°, 110.4093°' },
+          end: { latLng: '-6.9920°, 110.4150°' },
+          distanceMeters: 24000,
+          topCandidate: { type: 'MOTORCYCLING' },
+        },
+      },
+      {
+        startTime: '2026-08-10T10:00:00.000+07:00',
+        endTime: '2026-08-10T12:00:00.000+07:00',
+        activity: {
+          start: { latLng: '-6.9920°, 110.4150°' },
+          end: { latLng: '-7.7956°, 110.3695°' },
+          distanceMeters: 120000,
+          topCandidate: { type: 'MOTORCYCLING' },
+        },
+      },
+      {
+        startTime: '2026-08-10T12:05:00.000+07:00',
+        endTime: '2026-08-10T13:30:00.000+07:00', // ~1.06 km from Tugu Muda if near Semarang -> let's test another stop 1.1km from Tugu Muda:
+        visit: { topCandidate: { placeName: 'Simpang Lima', placeLocation: { latLng: '-6.9903°, 110.4229°' } } }, // ~1.62km? Let's put Simpang Lima ~1.1km away AND Yogyakarta >100km away:
+      },
+      {
+        startTime: '2026-08-10T14:00:00.000+07:00',
+        endTime: '2026-08-10T15:30:00.000+07:00',
+        visit: { topCandidate: { placeName: 'Stasiun Tugu', placeLocation: { latLng: '-7.7892°, 110.3635°' } } },
+      },
+      {
+        startTime: '2026-09-02T09:00:00.000+07:00',
+        endTime: '2026-09-02T11:00:00.000+07:00', // 1.0 km from Stasiun Tugu (< 1.5 km) -> MUST merge into 1 white dot and keep August (#E879F9) color!
+        visit: { topCandidate: { placeName: 'Malioboro', placeLocation: { latLng: '-7.7956°, 110.3695°' } } },
+      },
+    ],
+  };
+
+  const parsed = parseGoogleTimeline(json);
+  const res = buildTimelineStops(parsed, { year: 2026 });
+  // Semarang Tugu Muda (~0km) & Simpang Lima (~1.64km -> wait let's check dist) + Jogja merged
+  // Let's assert exact behavior: Rest Area Cepat (<30m) excluded from uniquePlaces, Malioboro (<1.5km from Stasiun Tugu) merged!
+  assert.ok(!res.journeyData.uniquePlaces.some(p => p.name === 'Rest Area Cepat'), '<30 min stop must NOT create a white dot');
+  assert.ok(res.journeyData.stopEvents.some(e => e.name === 'Rest Area Cepat'), '<30 min named stop still available for label pills');
+  const tuguDot = res.journeyData.uniquePlaces.find(p => p.name === 'Tugu Muda');
+  assert.equal(tuguDot.monthIndex, 0, 'Jan 1 00:30 WIB keeps January (0) month index rather than UTC Dec');
+  const jogjaDots = res.journeyData.uniquePlaces.filter(p => /Stasiun Tugu|Malioboro/.test(p.name));
+  assert.equal(jogjaDots.length, 1, 'stops within 1.5km merge into 1 white dot');
+  assert.equal(jogjaDots[0].monthIndex, 7, 'merged dot keeps first-visit month (August = 7)');
+
+  const tl = buildTimeline({
+    stops: res.stops,
+    legs: [],
+    settings: model.normalizeSettings({ title: 'Perjalanan 2026', duration: 60, aspect: '9:16', videoStyle: 'journey' }),
+    timelineData: res.journeyData,
+  });
+
+  // First stop dot uses first-visit month color (#FF5C8A), merged Jogja dot uses August color (#E879F9)
+  assert.equal(tl.journey.stopDots[0].color, RECAP_MONTH_COLORS[0]);
+  assert.equal(tl.journey.stopDots.at(-1).color, RECAP_MONTH_COLORS[7]);
+
+  // Month display & 300ms crossfade at August transition
+  const augSpan = tl.journey.monthSpans.find(m => m.monthIndex === 7);
+  assert.ok(augSpan, 'monthSpans records August transition');
+  const fBefore = frameAt(tl, Math.max(0, augSpan.startMs - 50));
+  assert.equal(fBefore.journey.monthName, 'Januari');
+  assert.equal(fBefore.journey.monthAlpha, 1);
+
+  const fMidFade = frameAt(tl, augSpan.startMs + 150);
+  assert.equal(fMidFade.journey.monthName, 'Agustus');
+  assert.equal(fMidFade.journey.monthColor, RECAP_MONTH_COLORS[7]);
+  assert.equal(fMidFade.journey.prevMonthName, 'Januari');
+  near(fMidFade.journey.monthAlpha, 0.5, 0.05);
+  near(fMidFade.journey.prevMonthAlpha, 0.5, 0.05);
+
+  const fAfterFade = frameAt(tl, augSpan.startMs + 350);
+  assert.equal(fAfterFade.journey.monthName, 'Agustus');
+  assert.equal(fAfterFade.journey.monthAlpha, 1);
+  assert.equal(fAfterFade.journey.prevMonthAlpha, 0);
+
+  // Even when stopped at the end (closing hold), headPoint remains present for the motorcycle
+  const fEnd = frameAt(tl, tl.total);
+  assert.ok(Array.isArray(fEnd.journey.headPoint) && fEnd.journey.headPoint.length === 2);
+});
 

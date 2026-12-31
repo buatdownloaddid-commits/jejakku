@@ -117,9 +117,10 @@ const TIMELINE_MODES = {
   RUNNING: 'walk',
   HIKING: 'walk',
 };
-const JITTER_KM = 0.1;       // 100 meters
-const CLUSTER_KM = 0.35;     // legacy stop-panel clustering radius
-const VISIT_CLUSTER_KM = 0.5; // 500 meters for visit place dots & unique count
+const JITTER_KM = 0.1;         // 100 meters
+const CLUSTER_KM = 0.35;       // legacy stop-panel clustering radius
+const VISIT_CLUSTER_KM = 1.5;  // 1.5 km radius so city areas consolidate into one white dot
+const MIN_VISIT_DOT_MS = 30 * 60_000; // minimum 30 minutes stay to appear as a white stop dot
 const MAX_TIMELINE_STOPS = 60;
 
 // Compact offline Nusantara + regional gazetteer so unnamed visits still get a readable region name
@@ -665,40 +666,34 @@ export function buildJourneyData(parsed, { year, startMonth = 1, endMonth = 12 }
   }
   journeyLegs.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
 
-  // Places from visits ONLY, clustered in 500 meter radius (0.5 km), named from visit or nearest region.
-  // Never removes travel segments or affects total km!
-  const visitClusters = []; // unique physical places within 500m across the trip
-  const stopEvents = [];    // arrival events (carries firstMs & recurring pill candidates)
+  // Label pills use visit arrivals (radius 500m for deduplicating nearby names).
+  // White stop dots ONLY include stays >= 30 minutes, clustered within 1.5 km radius.
+  const pillRefClusters = [];
+  const stopEvents = [];
   for (const v of visitsInRange) {
-    let cluster = visitClusters.find(c =>
+    let pCluster = pillRefClusters.find(c =>
       (v.name && c.name && v.name.toLowerCase() === c.name.toLowerCase() && haversine([c.lng, c.lat], [v.lng, v.lat]) < 1.5) ||
-      haversine([c.lng, c.lat], [v.lng, v.lat]) <= VISIT_CLUSTER_KM
+      haversine([c.lng, c.lat], [v.lng, v.lat]) <= 0.5
     );
-    if (!cluster) {
-      cluster = {
-        lng: v.lng,
-        lat: v.lat,
-        firstMs: v.ms,
-        name: v.name || '',
-      };
-      visitClusters.push(cluster);
-    } else {
-      cluster.firstMs = Math.min(cluster.firstMs, v.ms);
-      if (v.name && !cluster.name) cluster.name = v.name;
+    if (!pCluster) {
+      pCluster = { lng: v.lng, lat: v.lat, name: v.name || '' };
+      pillRefClusters.push(pCluster);
+    } else if (v.name && !pCluster.name) {
+      pCluster.name = v.name;
     }
     stopEvents.push({
-      lng: cluster.lng,
-      lat: cluster.lat,
+      lng: pCluster.lng,
+      lat: pCluster.lat,
       ms: v.ms,
       year: v.year,
       month: v.month,
       day: v.day,
       monthIndex: v.month - 1,
-      name: v.name || cluster.name || '',
-      clusterRef: cluster,
+      name: v.name || pCluster.name || '',
+      clusterRef: pCluster,
     });
   }
-  for (const c of visitClusters) {
+  for (const c of pillRefClusters) {
     if (!c.name) c.name = nearestRegionName(c.lng, c.lat);
   }
   for (const ev of stopEvents) {
@@ -707,8 +702,52 @@ export function buildJourneyData(parsed, { year, startMonth = 1, endMonth = 12 }
   }
   stopEvents.sort((a, b) => a.ms - b.ms);
 
-  const uniqueCoords = visitClusters.map(c => ({ lng: c.lng, lat: c.lat, name: c.name, firstMs: c.firstMs, monthIndex: new Date(c.firstMs).getUTCMonth() }));
+  // White dots: only visits with stay duration >= 30 minutes, clustered in 1.5 km radius
+  const visitClusters = [];
+  for (const v of visitsInRange) {
+    const stayMs = Math.max(0, (v.endMs ?? v.ms) - v.ms);
+    if (stayMs < MIN_VISIT_DOT_MS) continue;
+    const vMonthIdx = Math.max(0, Math.min(11, (v.month || 1) - 1));
+    let cluster = visitClusters.find(c =>
+      haversine([c.lng, c.lat], [v.lng, v.lat]) <= VISIT_CLUSTER_KM
+    );
+    if (!cluster) {
+      cluster = {
+        lng: v.lng,
+        lat: v.lat,
+        firstMs: v.ms,
+        firstMonthIndex: vMonthIdx,
+        name: v.name || '',
+      };
+      visitClusters.push(cluster);
+    } else {
+      if (v.ms < cluster.firstMs) {
+        cluster.firstMs = v.ms;
+        cluster.firstMonthIndex = vMonthIdx;
+      }
+      if (v.name && !cluster.name) cluster.name = v.name;
+    }
+  }
+  for (const c of visitClusters) {
+    if (!c.name) c.name = nearestRegionName(c.lng, c.lat);
+  }
+
+  const uniqueCoords = visitClusters.map(c => ({
+    lng: c.lng,
+    lat: c.lat,
+    name: c.name,
+    firstMs: c.firstMs,
+    monthIndex: c.firstMonthIndex,
+  }));
   const segStats = parsed.segmentStats || {};
+
+  const monthlyKm = new Array(12).fill(0);
+  const monthlySegments = new Array(12).fill(0);
+  for (const leg of journeyLegs) {
+    const mIdx = Math.max(0, Math.min(11, leg.monthIndex ?? (leg.month ? leg.month - 1 : 0)));
+    monthlyKm[mIdx] += leg.km || 0;
+    monthlySegments[mIdx] += 1;
+  }
 
   return {
     year: targetYear,
@@ -747,6 +786,8 @@ export function buildJourneyData(parsed, { year, startMonth = 1, endMonth = 12 }
       },
       finalTotalKm: activityTotalKm + uncoveredPathKm,
       uniquePlaceCount: uniqueCoords.length,
+      monthlyKm,
+      monthlySegments,
     },
   };
 }
@@ -897,14 +938,46 @@ export function formatTimelineAudit(audit, year) {
     `• Panjang timelinePath (${year}): ${fmtKm(audit.rawTimelinePathKm)} (tumpang tindih: ${fmtKm(audit.overlappingPathKm)}, tambahan unik: ${fmtKm(audit.uncoveredPathKm)})`,
     `• Segmen disimpan: ${fmtInt(audit.keptSegmentCount)} (${fmtInt(audit.activityCount)} activity + ${fmtInt(audit.uncoveredLegCount)} timelinePath)`,
     `• Dibuang: ${fmtInt(dropped.stationaryCount)} diam/STILL (${fmtKm((dropped.stationaryMeters || 0) / 1000)}), ${fmtInt(dropped.zeroDistanceCount)} berjarak 0, ${fmtInt(dropped.outOfYearCount)} luar periode`,
-    `• Total akhir: ${fmtKm(audit.finalTotalKm)} · Tempat unik (radius 500 m): ${fmtInt(audit.uniquePlaceCount)}`,
+    `• Total akhir: ${fmtKm(audit.finalTotalKm)} · Tempat unik (≥30 mnt, radius 1,5 km): ${fmtInt(audit.uniquePlaceCount)}`,
   ];
+  const monthlyKm = Array.isArray(audit.monthlyKm) && audit.monthlyKm.length === 12
+    ? audit.monthlyKm
+    : new Array(12).fill(0);
+  const monthlySegments = Array.isArray(audit.monthlySegments) && audit.monthlySegments.length === 12
+    ? audit.monthlySegments
+    : new Array(12).fill(0);
+
   return {
     text: lines.join('\n'),
     activityTypes,
+    monthlyKm,
+    monthlySegments,
     lines,
   };
 }
+
+const LEGACY_MONTH_NAME_RE = /^(?:januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+\d{4}$/i;
+const LEGACY_ID_DATE_RE = /^\d{1,2}\s+(?:Jan|Feb|Mar|Apr|Mei|Jun|Jul|Agu|Sep|Okt|Nov|Des)\s+\d{4}$/;
+const JOURNEY_TITLE_RE = /^Perjalanan(?:\s+Saya)?\s+\d{4}$/i;
+
+// True when a saved project originated from an old stop-based Timeline import
+// before segment-network data (`timelineData.legs`) existed.
+export function isLegacyTimelineTrip(trip) {
+  if (!trip) return false;
+  if (trip.timelineData?.legs?.length) return false;
+  if (trip.timelineData && !trip.timelineData.legs?.length) return true;
+  const stops = Array.isArray(trip.stops) ? trip.stops : [];
+  if (stops.length < 2) return false;
+  const s = trip.settings || {};
+  const hasMonthStopName = stops.some(st => LEGACY_MONTH_NAME_RE.test((st?.name || '').trim()));
+  const datedCount = stops.filter(st => LEGACY_ID_DATE_RE.test((st?.date || '').trim())).length;
+  const hasJourneyCue = s.videoStyle === 'journey' || JOURNEY_TITLE_RE.test((s.title || '').trim());
+  if (/^Perjalanan\s+Saya\s+\d{4}$/i.test((s.title || '').trim()) && datedCount >= 1) return true;
+  if (hasJourneyCue && (hasMonthStopName || datedCount >= 2)) return true;
+  if (hasMonthStopName && datedCount >= 2) return true;
+  return false;
+}
+
 
 
 

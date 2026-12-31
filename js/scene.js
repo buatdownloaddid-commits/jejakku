@@ -931,19 +931,19 @@ function drawJourneySegmentBatch(ctx, segments, env) {
 function drawJourneyDots(ctx, dots, env) {
   if (!dots.length) return;
   const { W, H, s } = env;
-  const outerR = 5.5 * s; // ~22px diameter at 1080×1920
-  const innerR = 3.2 * s;
+  const outerR = 4.5 * s; // ~18px diameter at 1080×1920 (s = 2)
+  const innerR = 2.35 * s;
   ctx.save();
   const seen = new Set();
   for (const dot of dots) {
     const [x, y] = env.project(dot.lng, dot.lat);
-    if (x < -24 * s || x > W + 24 * s || y < -24 * s || y > H + 24 * s) continue;
+    if (x < -20 * s || x > W + 20 * s || y < -20 * s || y > H + 20 * s) continue;
     const pxKey = `${Math.round(x / 3)},${Math.round(y / 3)}`;
     if (seen.has(pxKey)) continue;
     seen.add(pxKey);
 
     ctx.beginPath();
-    ctx.arc(x, y + 0.8 * s, outerR + 0.6 * s, 0, Math.PI * 2);
+    ctx.arc(x, y + 0.7 * s, outerR + 0.5 * s, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
     ctx.fill();
 
@@ -951,7 +951,7 @@ function drawJourneyDots(ctx, dots, env) {
     ctx.arc(x, y, outerR, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';
     ctx.fill();
-    ctx.lineWidth = 1.1 * s;
+    ctx.lineWidth = 0.9 * s;
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
     ctx.stroke();
 
@@ -965,30 +965,127 @@ function drawJourneyDots(ctx, dots, env) {
   ctx.restore();
 }
 
-function drawJourneyMotorcycle(ctx, headPoint, heading, env) {
+function drawJourneyMotorcycle(ctx, headPoint, heading, bodyColor, env) {
   if (!headPoint) return;
   const { W, H, s } = env;
   const [x, y] = env.project(headPoint[0], headPoint[1]);
-  if (x < -60 * s || x > W + 60 * s || y < -60 * s || y > H + 60 * s) return;
+  if (x < -80 * s || x > W + 80 * s || y < -80 * s || y > H + 80 * s) return;
 
-  const size = 32 * s; // ~64px at 1080×1920
+  // Top-down motorcycle oriented along -Y (front wheel up), ~42*s = ~84px at 1080×1920 (s = 2)
   const rot = ((heading || 0) - (env.bearing || 0)) * Math.PI / 180;
-  const o = 1.2 * s;
+  const bikeColor = bodyColor || env.settings?.accent || '#FF5C8A';
 
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(rot);
 
-  ctx.globalAlpha = 0.28;
-  icon(ctx, 'motorcycle_top', '#111827', 0, 2 * s, size);
-
-  ctx.globalAlpha = 0.88;
-  for (const [dx, dy] of [[-o, 0], [o, 0], [0, -o], [0, o]]) {
-    icon(ctx, 'motorcycle_top', '#111827', dx, dy, size);
+  // Soft shadow underneath (layered offset without shadowBlur for 30fps mobile preview)
+  for (const [alpha, dy] of [[0.14, 3.2 * s], [0.22, 2.0 * s]]) {
+    ctx.save();
+    ctx.translate(0, dy);
+    ctx.fillStyle = `rgba(0, 0, 0, ${alpha})`;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 7.2 * s, 21.8 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-12.5 * s, -7.8 * s);
+    ctx.quadraticCurveTo(0, -11.5 * s, 12.5 * s, -7.8 * s);
+    ctx.lineWidth = 4.2 * s;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = `rgba(0, 0, 0, ${alpha})`;
+    ctx.stroke();
+    ctx.restore();
   }
 
-  ctx.globalAlpha = 1;
-  icon(ctx, 'motorcycle_top', '#ffffff', 0, 0, size);
+  // 1. Two elongated black wheels (front at -Y, rear at +Y) with thin white outline
+  ctx.lineWidth = 1.35 * s;
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#0b0f17';
+  rounded(ctx, -2.5 * s, -21 * s, 5.0 * s, 10.6 * s, 2.4 * s);
+  ctx.fill();
+  ctx.stroke();
+
+  rounded(ctx, -3.1 * s, 9.8 * s, 6.2 * s, 11.2 * s, 2.8 * s);
+  ctx.fill();
+  ctx.stroke();
+
+  // 2. Crosswise front handlebar ("stang melintang di depan") with white outline + dark grips
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-11.8 * s, -7.8 * s);
+  ctx.quadraticCurveTo(0, -11.0 * s, 11.8 * s, -7.8 * s);
+  ctx.lineWidth = 4.2 * s;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+  ctx.lineWidth = 2.4 * s;
+  ctx.strokeStyle = '#1e293b';
+  ctx.stroke();
+
+  // Handlebar rubber grips
+  for (const dir of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(dir * 12.0 * s, -7.7 * s);
+    ctx.lineTo(dir * 8.4 * s, -9.2 * s);
+    ctx.lineWidth = 3.1 * s;
+    ctx.strokeStyle = '#090d14';
+    ctx.stroke();
+  }
+
+  // 3. Colored center body ("bodi tengah berwarna") with thin white edge
+  ctx.beginPath();
+  ctx.moveTo(0, -13.6 * s);
+  ctx.bezierCurveTo(4.2 * s, -12.6 * s, 5.4 * s, -7.6 * s, 4.9 * s, -2.0 * s);
+  ctx.lineTo(4.0 * s, 10.5 * s);
+  ctx.quadraticCurveTo(0, 14.2 * s, -4.0 * s, 10.5 * s);
+  ctx.lineTo(-4.9 * s, -2.0 * s);
+  ctx.bezierCurveTo(-5.4 * s, -7.6 * s, -4.2 * s, -12.6 * s, 0, -13.6 * s);
+  ctx.closePath();
+  ctx.fillStyle = bikeColor;
+  ctx.fill();
+  ctx.lineWidth = 1.45 * s;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+
+  // Dark seat behind rider & front headlight tip
+  ctx.beginPath();
+  ctx.ellipse(0, 6.2 * s, 2.7 * s, 4.6 * s, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.ellipse(0, -12.1 * s, 1.8 * s, 1.1 * s, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#fef9c3';
+  ctx.fill();
+
+  // 4. Rider jacket shoulders + central helmet circle ("lingkaran helm pengendara di tengah")
+  ctx.beginPath();
+  ctx.ellipse(0, 0.6 * s, 6.1 * s, 3.6 * s, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#1e293b';
+  ctx.fill();
+  ctx.lineWidth = 1.15 * s;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, -0.8 * s, 5.1 * s, 0, Math.PI * 2);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fill();
+  ctx.lineWidth = 1.45 * s;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+  ctx.lineWidth = 0.8 * s;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+  ctx.stroke();
+
+  // Forward-facing helmet visor arc (-Y direction)
+  ctx.beginPath();
+  ctx.arc(0, -1.6 * s, 3.6 * s, -Math.PI * 0.84, -Math.PI * 0.16);
+  ctx.lineWidth = 2.0 * s;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#0f172a';
+  ctx.stroke();
+
   ctx.restore();
 }
 
@@ -1012,13 +1109,13 @@ function drawJourneyPlacePills(ctx, pills, env) {
     const tw = ctx.measureText(label).width;
     const pw = tw + padX * 2;
     let bx = clamp(sx - pw / 2, 12 * s, W - 12 * s - pw);
-    let by = clamp(sy - 18 * s - pillH, 74 * s, H - 144 * s - pillH);
+    let by = clamp(sy - 18 * s - pillH, 104 * s, H - 144 * s - pillH);
 
     // Avoid overlapping a previously placed pill
     for (const b of placedBoxes) {
       if (bx < b[2] + 6 * s && bx + pw > b[0] - 6 * s && by < b[3] + 6 * s && by + pillH > b[1] - 6 * s) {
         const altAbove = b[1] - pillH - 8 * s;
-        by = altAbove >= 74 * s ? altAbove : Math.min(H - 144 * s - pillH, b[3] + 8 * s);
+        by = altAbove >= 104 * s ? altAbove : Math.min(H - 144 * s - pillH, b[3] + 8 * s);
       }
     }
     placedBoxes.push([bx, by, bx + pw, by + pillH]);
@@ -1069,11 +1166,11 @@ function drawJourneyScene(ctx, tl, f, env) {
   renderStats.drawnPts = completedPts + activePts;
   renderStats.cacheHit = hit;
 
-  // 2. Permanent stop dots (~22px)
+  // 2. Permanent stop dots (~18px white circle + first-month colored center dot)
   drawJourneyDots(ctx, j.visibleDots, env);
 
-  // 3. Top-down motorcycle (~64px)
-  drawJourneyMotorcycle(ctx, j.headPoint, j.heading, env);
+  // 3. Top-down motorcycle drawn on canvas (~84px at 1080×1920)
+  drawJourneyMotorcycle(ctx, j.headPoint, j.heading, j.monthColor, env);
 
   // 4. Up to 2 white place label pills (~40px)
   drawJourneyPlacePills(ctx, j.placePills, env);
@@ -1098,6 +1195,22 @@ function drawJourneyScene(ctx, tl, f, env) {
   crispShadow(ctx, 2 * s, 'rgba(0, 0, 0, 0.72)');
   ctx.fillStyle = '#ffffff';
   ctx.fillText(ellipsize(ctx, tripTitle, W - flagX - flagW - 24 * s), cx, titleY);
+
+  // 5b. Running month name directly below title (~52px at 1080×1920 = 26*s, bold, month color, 300ms crossfade)
+  const monthY = titleY + 34 * s;
+  ctx.font = RECAP_FONT(26 * s, 800);
+  crispShadow(ctx, 1.8 * s, 'rgba(0, 0, 0, 0.74)');
+  if (j.prevMonthAlpha > 0.01 && j.prevMonthName) {
+    ctx.globalAlpha = j.prevMonthAlpha;
+    ctx.fillStyle = j.prevMonthColor;
+    ctx.fillText(j.prevMonthName, cx, monthY);
+  }
+  if ((j.monthAlpha ?? 1) > 0.01 && j.monthName) {
+    ctx.globalAlpha = j.monthAlpha ?? 1;
+    ctx.fillStyle = j.monthColor || '#ffffff';
+    ctx.fillText(j.monthName, cx, monthY);
+  }
+  ctx.globalAlpha = 1;
   noShadow(ctx);
 
   // 6. Bottom date (~40px) + black cumulative km pill (~56px), fading out as closing card slides up

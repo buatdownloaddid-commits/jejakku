@@ -102,6 +102,11 @@
           <ul id="results" role="listbox" hidden></ul>
         </div>
 
+        <div id="tl-legacy-warn" class="tl-legacy-warn" hidden>
+          <p data-t="tl_legacy_warn"></p>
+          <button class="btn" id="btn-tl-reimport" type="button"><i data-i="file"></i><span data-t="tl_reimport"></span></button>
+        </div>
+
         <ol id="stops"></ol>
         <div id="stops-empty" hidden><strong data-t="empty_t"></strong><span data-t="empty_b"></span></div>
         <div class="row-actions" id="stops-foot">
@@ -261,6 +266,19 @@
   <p class="dlg-tagline" data-t="brand_tagline"></p>
   <dl id="keys"></dl>
   <p class="dlg-credit" data-t="brand_credit"></p>
+</dialog>
+<dialog id="dlg-tl-summary">
+  <div class="dlg-head"><h3 id="tl-sum-heading"></h3><button class="icon-btn" data-close data-i="x" data-t-title="close"></button></div>
+  <div class="tl-sum-cards num" id="tl-sum-cards"></div>
+  <div class="tl-sum-extra num" id="tl-sum-extra"></div>
+  <div class="tl-sum-table-wrap">
+    <table class="tl-sum-table num">
+      <thead><tr><th data-t="tl_sum_month"></th><th data-t="tl_sum_trips"></th><th data-t="tl_sum_dist"></th></tr></thead>
+      <tbody id="tl-sum-months"></tbody>
+      <tfoot id="tl-sum-foot"></tfoot>
+    </table>
+  </div>
+  <div class="dlg-foot"><span class="grow"></span><button class="btn primary" id="btn-tl-summary-ok" data-close data-t="tl_summary_continue"></button></div>
 </dialog>
 
 <input type="file" id="file-photos" accept="image/*,.heic,.heif" multiple hidden />

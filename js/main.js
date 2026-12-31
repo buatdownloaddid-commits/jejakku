@@ -170,7 +170,9 @@ async function start() {
   document.addEventListener('fullscreenchange', () => {
     if (!document.fullscreenElement && player.isFullscreen()) player.setFullscreen(false);
   });
-  for (const d of $$('dialog')) d.onclick = e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); };
+  for (const d of $$('dialog')) d.onclick = e => {
+    if ((e.target === d && d.dataset.mandatory !== '1') || e.target.closest('[data-close]')) d.close();
+  };
   addEventListener('keydown', shortcuts); addEventListener('hashchange', openShared);
   addEventListener('beforeunload', e => { if (P.exporting) e.preventDefault(); });
 
