@@ -28,7 +28,12 @@ const toneOf = settings => TONES[DARK_STYLES.has(settings.style) ? 'dark' : 'lig
 const MI = 0.621371;
 export const distance = (km, units) => {
   const v = units === 'mi' ? km * MI : km;
-  return { n: v < 9.95 ? v.toFixed(1) : Math.round(v).toLocaleString('en-US'), u: t(units) };
+  return {
+    n: v < 9.95
+      ? v.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+      : Math.round(v).toLocaleString('id-ID'),
+    u: t(units),
+  };
 };
 
 function rounded(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }

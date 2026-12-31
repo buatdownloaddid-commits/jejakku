@@ -170,7 +170,7 @@ export async function exportVideo(progress) {
 // Last resort: capture the stage as it plays.
 async function recordLive({ track, W, H, ctx, progress, signal }) {
   const type = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(m => window.MediaRecorder?.isTypeSupported(m));
-  if (!type) throw new Error('no video encoder in this browser');
+  if (!type) throw new Error('browser ini tidak mendukung perekaman video');
   const fps = S.settings.fps, stream = ctx.canvas.captureStream(fps);
   let node = null;
   if (track) {

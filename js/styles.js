@@ -14,8 +14,8 @@ const HOSTED = {
   fiord: 'https://tiles.openfreemap.org/styles/fiord',
 };
 export const STYLE_NAMES = {
-  satellite: 'Satellite', paper: 'Paper', midnight: 'Midnight', sage: 'Sage', terracotta: 'Terracotta', lagoon: 'Lagoon', voyager: 'Voyager',
-  liberty: 'Liberty', positron: 'Positron', fiord: 'Fiord', eclipse: 'Eclipse', dark: 'Dark matter',
+  satellite: 'Satelit', paper: 'Kertas', midnight: 'Tengah Malam', sage: 'Sage', terracotta: 'Terakota', lagoon: 'Laguna', voyager: 'Voyager',
+  liberty: 'Liberty', positron: 'Positron', fiord: 'Fiord', eclipse: 'Gerhana', dark: 'Gelap',
 };
 export const DARK_STYLES = new Set(['satellite', 'midnight', 'lagoon', 'fiord', 'eclipse', 'dark']);
 

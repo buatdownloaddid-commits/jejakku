@@ -8,7 +8,7 @@ const alpha2 = n => { for (let i = 0; i < ISO.length; i += 5) if (ISO.startsWith
 let namer = null;
 export function countryName(c) {
   if (!c) return '';
-  try { return (c.a2 && (namer ||= new Intl.DisplayNames(['en'], { type: 'region' })).of(c.a2)) || c.name; } catch { return c.name; }
+  try { return (c.a2 && (namer ||= new Intl.DisplayNames(['id-ID'], { type: 'region' })).of(c.a2)) || c.name; } catch { return c.name; }
 }
 
 let list = null, loading = null;

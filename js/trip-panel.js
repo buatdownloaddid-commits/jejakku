@@ -10,7 +10,7 @@ import { distance } from './scene.js';
 import { svgIcon } from './icons.js';
 import { t } from './strings.js';
 import { openMenu, status, toast } from './menu.js';
-import { clusterPhotos, parseGPX, parseKML, readExif } from './importers.js';
+import { INDONESIAN_MONTHS, TimelineError, buildTimelineStops, clusterPhotos, isGoogleTimelineJSON, parseGPX, parseGoogleTimeline, parseKML, readExif } from './importers.js';
 import { photoFromBlob, toDataURL } from './photos.js';
 import { fileSlug, downloadBlob } from './util.js';
 import * as places from './places.js';
@@ -22,6 +22,7 @@ let open = null, photoTarget = null;
 // While a row is being dragged or renamed the list must not be rebuilt under
 // the pointer (routes and place names arrive at any moment).
 let held = false;
+let importedTimeline = null;
 const find = id => S.stops.find(s => s.id === id);
 const kmText = km => { const d = distance(km, S.settings.units); return `${d.n} ${d.u}`; };
 
@@ -301,7 +302,7 @@ export async function tripFromPhotos(files) {
     if (i % 4 === 0) await sleep(0);
   }
   if (!read.length) { status(); return toast(t('photos_nogps')); }
-  const stops = [], day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+  const stops = [], day = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' });
   for (const c of clusterPhotos(read).slice(0, 60)) {
     const prev = stops[stops.length - 1], d = prev ? haversine([prev.lng, prev.lat], [c.lng, c.lat]) : 0;
     const photos = (await Promise.all(sample(c.items, 5).map(p => photoFromBlob(p.file).catch(() => null)))).filter(Boolean);
@@ -315,9 +316,85 @@ export async function tripFromPhotos(files) {
   const id = S.id; if (stops.length && S.id === id) emit('change', { what: 'stops' });
 }
 
+function formatKm(km) {
+  return km >= 100 ? Math.round(km).toLocaleString('id-ID') : km.toLocaleString('id-ID', { maximumFractionDigits: 1 });
+}
+
+function fillTimelineSelectors(years, selectedYear) {
+  const yearSel = $('#tl-year'), startSel = $('#tl-start-month'), endSel = $('#tl-end-month');
+  yearSel.innerHTML = years.map(y => `<option value="${y}">${y}</option>`).join('');
+  yearSel.value = String(selectedYear);
+  const monthOpts = `<option value="">${esc(t('tl_all_months'))}</option>` +
+    INDONESIAN_MONTHS.map((m, i) => `<option value="${i + 1}">${esc(m)}</option>`).join('');
+  startSel.innerHTML = monthOpts;
+  endSel.innerHTML = monthOpts;
+}
+
+function renderTimelineSummary({ pointsRead, stopCount, totalKm }) {
+  $('#tl-summary').innerHTML =
+    `<div><b>${pointsRead.toLocaleString('id-ID')}</b><span>${esc(t('tl_points'))}</span></div>` +
+    `<div><b>${stopCount.toLocaleString('id-ID')}</b><span>${esc(t('tl_stops'))}</span></div>` +
+    `<div><b>${formatKm(totalKm)} km</b><span>${esc(t('tl_distance'))}</span></div>`;
+}
+
+function rebuildFromTimeline({ initial = false } = {}) {
+  if (!importedTimeline) return;
+  const year = Number($('#tl-year').value) || importedTimeline.years[0];
+  const startMonth = $('#tl-start-month').value ? Number($('#tl-start-month').value) : null;
+  const endMonth = $('#tl-end-month').value ? Number($('#tl-end-month').value) : null;
+  const result = buildTimelineStops(importedTimeline, { year, startMonth, endMonth });
+  renderTimelineSummary(result);
+  if (!result.stops.length) {
+    toast(t('tl_empty_period'));
+    return;
+  }
+  const title = t('tl_title', { year: result.year });
+  const settings = initial
+    ? normalizeSettings({ title, style: 'satellite', aspect: '9:16' })
+    : normalizeSettings({ ...S.settings, title });
+  openTrip({ stops: result.stops, settings });
+}
+
+export async function importTimelineText(text, fileName = 'Timeline.json') {
+  try {
+    const parsed = parseGoogleTimeline(text);
+    importedTimeline = parsed;
+    const latestYear = parsed.years[0];
+    $('#tl-file-name').textContent = fileName;
+    fillTimelineSelectors(parsed.years, latestYear);
+    $('#timeline-controls').hidden = false;
+    rebuildFromTimeline({ initial: true });
+  } catch (e) {
+    console.warn(e);
+    toast(e instanceof TimelineError ? e.message : t('tl_invalid_json'), { ms: 6000 });
+  }
+}
+
+export async function importTimelineFile(file) {
+  try {
+    const text = await file.text();
+    if (!text || !text.trim()) {
+      toast('Berkas Timeline.json kosong dan tidak memiliki data perjalanan.', { ms: 6000 });
+      return;
+    }
+    await importTimelineText(text, file.name);
+  } catch (e) {
+    console.warn(e);
+    toast(t('tl_invalid_json'), { ms: 6000 });
+  }
+}
+
 export async function openFile(file) {
   try {
     const text = await file.text(), name = titleFromFile(file.name), kind = /\.gpx$/i.test(file.name) ? parseGPX : /\.kml$/i.test(file.name) ? parseKML : null;
+    if (!kind && /\.json$/i.test(file.name)) {
+      let maybe;
+      try { maybe = JSON.parse(text); } catch { maybe = null; }
+      if (isGoogleTimelineJSON(maybe)) {
+        await importTimelineText(text, file.name);
+        return;
+      }
+    }
     let n;
     if (kind) { const pts = kind(text); n = pts.length; if (n) openTrip({ stops: pts, settings: normalizeSettings({ title: name }) }); } else n = await openGeoJSON(text, name);
     toast(n ? t('opened_file', { name: file.name, n }) : t('no_points'));
@@ -402,6 +479,21 @@ export function initTripPanel() {
   $('#start-text').onclick = e => { const f = $('#text-form'); f.hidden = !f.hidden; e.currentTarget.setAttribute('aria-expanded', String(!f.hidden)); if (!f.hidden) $('#trip-text').focus(); };
   $('#text-form').onsubmit = e => { e.preventDefault(); buildFromText($('#trip-text').value); };
   $('#btn-save-file').onclick = saveFile;
+  $('#btn-timeline').onclick = () => $('#file-timeline').click();
+  $('#tl-close').onclick = () => { importedTimeline = null; $('#timeline-controls').hidden = true; };
+  const onTimelineFilter = e => {
+    const startSel = $('#tl-start-month'), endSel = $('#tl-end-month');
+    const s = startSel.value ? Number(startSel.value) : null;
+    const en = endSel.value ? Number(endSel.value) : null;
+    if (s && en && s > en) {
+      if (e.target === startSel) endSel.value = String(s);
+      else startSel.value = String(en);
+    }
+    rebuildFromTimeline({ initial: false });
+  };
+  $('#tl-year').onchange = onTimelineFilter;
+  $('#tl-start-month').onchange = onTimelineFilter;
+  $('#tl-end-month').onchange = onTimelineFilter;
   const take = (sel, fn) => { $(sel).onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) fn(files); }; };
-  take('#file-photos', tripFromPhotos); take('#file-stop', f => addPhotos(f, photoTarget)); take('#file-trip', ([f]) => openFile(f)); take('#file-music', ([f]) => setMusic(f));
+  take('#file-photos', tripFromPhotos); take('#file-stop', f => addPhotos(f, photoTarget)); take('#file-trip', ([f]) => openFile(f)); take('#file-timeline', ([f]) => importTimelineFile(f)); take('#file-music', ([f]) => setMusic(f));
 }

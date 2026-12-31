@@ -81,11 +81,11 @@ function addLayers() {
   src('trail', { type: 'geojson', data: trailData, lineMetrics: true, tolerance: 0.2 });
   add({ id: 'country-fill', type: 'fill', source: 'countries', paint: { 'fill-opacity': 0 } });
   add({ id: 'country-line', type: 'line', source: 'countries', layout: round, paint: { 'line-color': '#fff', 'line-width': 1.3, 'line-opacity': 0 } });
-  add({ id: 'plan-casing', type: 'line', source: 'plan', layout: round, paint: { 'line-color': 'rgba(0,0,0,.35)', 'line-width': 5 } });
-  add({ id: 'plan', type: 'line', source: 'plan', layout: round, paint: { 'line-width': ['case', ['boolean', ['feature-state', 'hot'], false], 5.2, 2.6], 'line-opacity': ['case', ['get', 'soft'], 0.5, 1] } });
-  add({ id: 'trail-glow', type: 'line', source: 'trail', layout: round, paint: { 'line-width': 16, 'line-opacity': 0.34, 'line-blur': 9 } });
-  add({ id: 'trail-casing', type: 'line', source: 'trail', layout: round, paint: { 'line-width': 7, 'line-opacity': 0.42, 'line-blur': 1 } });
-  add({ id: 'trail-core', type: 'line', source: 'trail', layout: round, paint: { 'line-width': 4 } });
+  add({ id: 'plan-casing', type: 'line', source: 'plan', layout: round, paint: { 'line-color': 'rgba(255,255,255,.78)', 'line-width': 5.2 } });
+  add({ id: 'plan', type: 'line', source: 'plan', layout: round, paint: { 'line-width': ['case', ['boolean', ['feature-state', 'hot'], false], 5.4, 3], 'line-opacity': ['case', ['get', 'soft'], 0.65, 1] } });
+  add({ id: 'trail-glow', type: 'line', source: 'trail', layout: round, paint: { 'line-width': 18, 'line-opacity': 0.42, 'line-blur': 9 } });
+  add({ id: 'trail-casing', type: 'line', source: 'trail', layout: round, paint: { 'line-width': 7.5, 'line-opacity': 0.85, 'line-blur': 0.6 } });
+  add({ id: 'trail-core', type: 'line', source: 'trail', layout: round, paint: { 'line-width': 4.2 } });
   if (!map.getLayer('guard')) map.addLayer({ id: 'guard', type: 'symbol', source: 'guard', layout: { 'icon-image': ['get', 'box'], 'icon-offset': ['get', 'at'], 'icon-allow-overlap': true, 'icon-padding': 1 } });
 }
 
@@ -109,9 +109,9 @@ export function applyLook() {
   map.setPaintProperty('country-fill', 'fill-opacity', lit(dark ? 0.13 : 0.15));
   map.setPaintProperty('country-line', 'line-opacity', lit(dark ? 0.7 : 0));
   map.setPaintProperty('plan', 'line-color', s.accent);
-  map.setPaintProperty('plan-casing', 'line-color', dark ? 'rgba(0,0,0,.35)' : 'rgba(255,255,255,.9)');
-  map.setPaintProperty('trail-glow', 'line-opacity', dark ? 0.34 : 0.2);
-  map.setPaintProperty('trail-casing', 'line-opacity', dark ? 0.42 : 0.95);
+  map.setPaintProperty('plan-casing', 'line-color', dark ? 'rgba(255,255,255,.78)' : 'rgba(255,255,255,.94)');
+  map.setPaintProperty('trail-glow', 'line-opacity', dark ? 0.44 : 0.24);
+  map.setPaintProperty('trail-casing', 'line-opacity', dark ? 0.85 : 0.96);
   evenImagery();
   for (const id of ['country-fill', 'country-line']) map.setLayoutProperty(id, 'visibility', s.countries ? 'visible' : 'none');
   for (const l of map.getStyle().layers) if (l.type === 'symbol' && l.id !== 'guard' && !hiddenByStyle.has(l.id)) map.setLayoutProperty(l.id, 'visibility', s.mapLabels ? 'visible' : 'none');
@@ -327,8 +327,8 @@ export function setReveal(p, force) {
   const v = clamp(p, 0.00001, 1);
   if (!force && v === lastReveal && lastAccent === S.settings.accent) return;
   lastReveal = v; lastAccent = S.settings.accent;
-  const cut = c => ['step', ['line-progress'], c, v, v >= 1 ? c : 'rgba(0,0,0,0)'], light = !DARK_STYLES.has(S.settings.style);
-  for (const id of TRAIL) if (map.getLayer(id)) map.setPaintProperty(id, 'line-gradient', cut(light && id === 'trail-casing' ? '#ffffff' : S.settings.accent), { validate: false });
+  const cut = c => ['step', ['line-progress'], c, v, v >= 1 ? c : 'rgba(0,0,0,0)'];
+  for (const id of TRAIL) if (map.getLayer(id)) map.setPaintProperty(id, 'line-gradient', cut(id === 'trail-casing' ? '#ffffff' : S.settings.accent), { validate: false });
 }
 export function setLit(list) {
   if (!ready || !map.getSource('countries')) return;

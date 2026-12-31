@@ -43,7 +43,7 @@ const LEGACY_STYLE = [[/voyager/, 'voyager'], [/dark-matter/, 'dark'], [/eclipse
 export const ASPECTS = { '16:9': [1152, 648], '9:16': [540, 960], '1:1': [720, 720], '4:5': [648, 810] };
 export const DEFAULTS = Object.freeze({
   title: '', subtitle: '', watermark: '',
-  style: 'satellite', accent: '#ff5a3c', typeface: 'modern',
+  style: 'satellite', accent: '#38bdf8', typeface: 'modern',
   globe: false, terrain: false, roads: true, mapLabels: true,
   camera: 'follow', pace: 1,
   labels: true, glow: true, counter: false, countries: true, stats: true, units: 'km',

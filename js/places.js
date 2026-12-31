@@ -15,7 +15,7 @@ const fromNominatim = r => {
   return { name: r.name || parts[0], sub: parts.slice(1).filter((p, i, a) => a.indexOf(p) === i && !/^\d/.test(p)).slice(-3).join(', '), lat: +r.lat, lng: +r.lon };
 };
 export const searchFull = (q, limit = 6) => polite(async () => {
-  const r = await fetch(`${NOMINATIM}search?format=jsonv2&limit=${limit}&accept-language=en&q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(12_000) });
+  const r = await fetch(`${NOMINATIM}search?format=jsonv2&limit=${limit}&accept-language=id,en&q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(12_000) });
   if (!r.ok) throw new Error(`search ${r.status}`);
   return (await r.json()).map(fromNominatim);
 });
@@ -44,7 +44,7 @@ export async function suggest(q, near, signal) {
 }
 
 export const reverse = (lng, lat, zoom = 10) => polite(async () => {
-  const r = await fetch(`${NOMINATIM}reverse?format=jsonv2&zoom=${zoom}&accept-language=en&lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}`, { signal: AbortSignal.timeout(12_000) });
+  const r = await fetch(`${NOMINATIM}reverse?format=jsonv2&zoom=${zoom}&accept-language=id,en&lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}`, { signal: AbortSignal.timeout(12_000) });
   const j = await r.json(), a = j.address || {};
   return a.city || a.town || a.village || a.municipality || a.island || j.name || a.county || a.state || a.country || null;
 });

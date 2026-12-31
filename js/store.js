@@ -70,9 +70,25 @@ const later = debounce(save, 500);
 export function scheduleSave() { dirty = true; later(); }
 export function flushSave() { if (dirty) save(); }
 
+export function migrateLegacySample(rec) {
+  if (!rec) return { rec, changed: false };
+  const s = rec.settings || {};
+  const oldTitle = (s.title || rec.name || '').trim() === 'Mediterranean Spring';
+  const oldSub = (s.subtitle || '').trim() === 'Lisbon to Rome';
+  const isSample = oldTitle || ((s.title || rec.name || '').trim() === 'Musim Semi Mediterania' && oldSub);
+  if (!isSample) return { rec, changed: false };
+  const settings = { ...s };
+  let changed = false;
+  if (oldTitle) { settings.title = 'Musim Semi Mediterania'; changed = true; }
+  if (oldSub) { settings.subtitle = 'Lisabon ke Roma'; changed = true; }
+  return { rec: changed ? { ...rec, name: settings.title, settings } : rec, changed };
+}
+
 export async function loadTrip(id, opts) {
-  const rec = await db.getTrip(id);
-  if (!rec) return false;
+  const rawRec = await db.getTrip(id);
+  if (!rawRec) return false;
+  const { rec, changed } = migrateLegacySample(rawRec);
+  if (changed) await db.putTrip(rec);
   const stops = [];
   for (const raw of rec.stops || []) {
     const s = normalizeStop(raw);
@@ -99,17 +115,17 @@ export async function openGeoJSON(text, name = '') {
 /* ---- first run ---- */
 const P = (name, lng, lat, mode, extra) => makeStop({ name, lng, lat, mode, ...extra });
 export const SAMPLES = {
-  mediterranean: () => ({ settings: { title: 'Mediterranean Spring', subtitle: 'Lisbon to Rome', counter: true }, stops: [
-    P('Lisbon', -9.1393, 38.7223, 'plane'), P('Madrid', -3.7038, 40.4168, 'train'), P('Barcelona', 2.1734, 41.3851, 'train'),
-    P('Marseille', 5.3698, 43.2965, 'car'), P('Rome', 12.4964, 41.9028, 'boat')] }),
-  japan: () => ({ settings: { title: 'Japan by Rail', subtitle: 'Tokyo to Hiroshima', style: 'paper', accent: '#d8402f', typeface: 'editorial', music: 'drift' }, stops: [
+  mediterranean: () => ({ settings: { title: 'Musim Semi Mediterania', subtitle: 'Lisabon ke Roma', counter: true }, stops: [
+    P('Lisabon', -9.1393, 38.7223, 'plane'), P('Madrid', -3.7038, 40.4168, 'train'), P('Barcelona', 2.1734, 41.3851, 'train'),
+    P('Marseille', 5.3698, 43.2965, 'car'), P('Roma', 12.4964, 41.9028, 'boat')] }),
+  japan: () => ({ settings: { title: 'Jepang dengan Kereta', subtitle: 'Tokyo ke Hiroshima', style: 'paper', accent: '#2563eb', typeface: 'editorial', music: 'drift' }, stops: [
     P('Tokyo', 139.7671, 35.6812, 'plane'), P('Hakone', 139.0247, 35.2329, 'train'), P('Kyoto', 135.7588, 34.9858, 'train'),
     P('Osaka', 135.5023, 34.6937, 'train'), P('Hiroshima', 132.4757, 34.3976, 'train')] }),
-  alps: () => ({ settings: { title: 'Over the Alps', subtitle: 'Five passes, one car', camera: 'chase', terrain: true, typeface: 'expedition', accent: '#ffb020', music: 'summit' }, stops: [
+  alps: () => ({ settings: { title: 'Melintasi Pegunungan Alpen', subtitle: 'Lima jalur, satu mobil', camera: 'chase', terrain: true, typeface: 'expedition', accent: '#38bdf8', music: 'summit' }, stops: [
     P('Zürich', 8.5417, 47.3769, 'plane'), P('Lucerne', 8.3093, 47.0502, 'car'), P('Andermatt', 8.5939, 46.6357, 'car'),
-    P('Zermatt', 7.7491, 46.0207, 'train'), P('Lake Como', 9.2572, 45.9870, 'car')] }),
-  world: () => ({ settings: { title: 'Around the World', subtitle: 'Eastbound, always', globe: true, style: 'midnight', accent: '#ff5a3c', counter: true, music: 'night' }, stops: [
-    P('London', -0.1276, 51.5072, 'plane'), P('Istanbul', 28.9784, 41.0082, 'plane'), P('Mumbai', 72.8777, 19.0760, 'plane'), P('Singapore', 103.8198, 1.3521, 'boat'),
+    P('Zermatt', 7.7491, 46.0207, 'train'), P('Danau Como', 9.2572, 45.9870, 'car')] }),
+  world: () => ({ settings: { title: 'Keliling Dunia', subtitle: 'Selalu ke arah timur', globe: true, style: 'midnight', accent: '#38bdf8', counter: true, music: 'night' }, stops: [
+    P('London', -0.1276, 51.5072, 'plane'), P('Istanbul', 28.9784, 41.0082, 'plane'), P('Mumbai', 72.8777, 19.0760, 'plane'), P('Singapura', 103.8198, 1.3521, 'boat'),
     P('Sydney', 151.2093, -33.8688, 'plane'), P('Honolulu', -157.8583, 21.3069, 'plane'), P('San Francisco', -122.4194, 37.7749, 'plane'), P('New York', -74.006, 40.7128, 'train'), P('London', -0.1276, 51.5072, 'plane')] }),
 };
 export function openSample(name) {
@@ -122,12 +138,25 @@ export const openBlank = () => openTrip({ stops: [], settings: { ...DEFAULTS } }
 export async function boot() {
   let lastId = null, v1 = null;
   try { lastId = localStorage.getItem('triptrail:open'); v1 = localStorage.getItem('triptrail:trip'); } catch { /* storage blocked */ }
+  // Migrate any previously saved default English sample in IndexedDB without touching user-renamed trips.
+  const all = await db.allTrips();
+  const migratedAll = [];
+  for (const r of all) {
+    const { rec, changed } = migrateLegacySample(r);
+    if (changed) await db.putTrip(rec);
+    migratedAll.push(rec);
+  }
   if (lastId && await loadTrip(lastId, { save: false })) return;
-  const recent = (await db.allTrips()).sort((a, b) => b.updated - a.updated)[0];
+  const recent = migratedAll.sort((a, b) => b.updated - a.updated)[0];
   if (recent && await loadTrip(recent.id, { save: false })) return;
   if (v1) {
     try {
       if (await openGeoJSON(v1)) {
+        const { rec, changed } = migrateLegacySample({ name: S.settings.title, settings: S.settings });
+        if (changed) {
+          S.settings = normalizeSettings(rec.settings);
+          emit('change', { what: 'look', fit: false });
+        }
         dirty = false;
         if (await db.putTrip(record())) localStorage.removeItem('triptrail:trip');
         return;

@@ -1,20 +1,20 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="id">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>TripTrail · Travel map films, free and in your browser</title>
-<meta name="description" content="Turn any trip into a cinematic animated map video. Real roads and sea lanes, 3D terrain, photos and music, exported up to 4K. Free, no watermark, no account." />
-<meta name="theme-color" content="#0d0f10" />
+<title>JejakKu - Ubah perjalananmu jadi video peta</title>
+<meta name="description" content="Ubah perjalananmu jadi video peta animasi yang hangat dan sinematik. Rute nyata, peta satelit, foto, dan musik, langsung dari browser." />
+<meta name="theme-color" content="#0a1628" />
 <meta property="og:type" content="website" />
-<meta property="og:title" content="TripTrail · Travel map films" />
-<meta property="og:description" content="Turn any trip into a cinematic animated map video. Free, no watermark, no account." />
+<meta property="og:title" content="JejakKu - Ubah perjalananmu jadi video peta" />
+<meta property="og:description" content="Ubah perjalananmu jadi video peta animasi yang hangat dan sinematik." />
 <meta property="og:url" content="https://travel-map-animator.vercel.app/" />
 <meta property="og:image" content="https://travel-map-animator.vercel.app/assets/og.jpg" />
 <meta name="twitter:card" content="summary_large_image" />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="assets/icon-192.png" />
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23ff5a3c'/%3E%3Ccircle cx='7' cy='17' r='2.4' fill='white'/%3E%3Ccircle cx='17' cy='7' r='2.2' fill='none' stroke='white' stroke-width='1.6'/%3E%3Cpath d='M9 15.4C13.4 13.4 10.6 10.2 15 8.2' fill='none' stroke='white' stroke-width='1.6' stroke-dasharray='2 2.2' stroke-linecap='round'/%3E%3C/svg%3E" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%232563eb'/%3E%3Cstop offset='1' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='24' height='24' rx='6' fill='%230f1f3a'/%3E%3Cpath d='M5 18.6c2.6-1.8 4.4-1.5 6.4-.8 2 .7 3.6.2 4.6-1.6' fill='none' stroke='url(%23g)' stroke-width='1.9' stroke-dasharray='1.6 2.5' stroke-linecap='round'/%3E%3Ccircle cx='4.6' cy='18.8' r='1.7' fill='%2338bdf8'/%3E%3Ccircle cx='8.4' cy='15.6' r='1' fill='%23f2f7ff'/%3E%3Cpath d='M16.2 4.2a4.6 4.6 0 0 0-4.6 4.6c0 3.2 4.6 7.8 4.6 7.8s4.6-4.6 4.6-7.8a4.6 4.6 0 0 0-4.6-4.6z' fill='url(%23g)'/%3E%3Ccircle cx='16.2' cy='8.8' r='1.7' fill='%23f2f7ff'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="fonts/fonts.css" />
 <link rel="stylesheet" href="vendor/maplibre-gl.css" />
 <link rel="stylesheet" href="style.css" />
@@ -53,8 +53,21 @@
 
   <header id="topbar">
     <div class="brand">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.6" cy="18" r="3" fill="var(--accent)"/><circle cx="18.2" cy="6" r="2.8" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8.4 16.6 C14.6 14 9.6 10 15.6 7.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-dasharray="2.1 2.6" stroke-linecap="round"/></svg>
-      <h1>TripTrail</h1>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <defs>
+          <linearGradient id="jk-grad" x1="0" y1="1" x2="1" y2="0">
+            <stop offset="0" stop-color="#2563eb"/>
+            <stop offset="1" stop-color="#38bdf8"/>
+          </linearGradient>
+        </defs>
+        <rect width="24" height="24" rx="6" fill="#0f1f3a"/>
+        <path d="M5 18.6c2.6-1.8 4.4-1.5 6.4-.8 2 .7 3.6.2 4.6-1.6" fill="none" stroke="url(#jk-grad)" stroke-width="1.9" stroke-dasharray="1.6 2.5" stroke-linecap="round"/>
+        <circle cx="4.6" cy="18.8" r="1.7" fill="#38bdf8"/>
+        <circle cx="8.4" cy="15.6" r="1" fill="#f2f7ff"/>
+        <path d="M16.2 4.2a4.6 4.6 0 0 0-4.6 4.6c0 3.2 4.6 7.8 4.6 7.8s4.6-4.6 4.6-7.8a4.6 4.6 0 0 0-4.6-4.6z" fill="url(#jk-grad)"/>
+        <circle cx="16.2" cy="8.8" r="1.7" fill="#f2f7ff"/>
+      </svg>
+      <h1>JejakKu</h1>
     </div>
     <button class="icon-btn" id="btn-panel" data-i="panel" data-t-title="toggle_panel"></button>
     <button id="btn-trips" class="trip-switch" aria-haspopup="listbox" aria-expanded="false">
@@ -107,6 +120,22 @@
           <textarea id="trip-text" rows="3" data-t-ph="text_ph"></textarea>
           <button class="btn" type="submit" data-t="build"></button>
         </form>
+        <button class="timeline-btn" id="btn-timeline" type="button">
+          <i data-i="calendar"></i>
+          <span><b data-t="tl_import"></b><small data-t="tl_import_s"></small></span>
+        </button>
+        <div id="timeline-controls" hidden>
+          <div class="tl-head">
+            <span id="tl-file-name"></span>
+            <button class="icon-btn" id="tl-close" type="button" data-i="x" data-t-title="tl_close"></button>
+          </div>
+          <div class="tl-grid">
+            <label><span data-t="tl_year"></span><select id="tl-year"></select></label>
+            <label><span data-t="tl_start_month"></span><select id="tl-start-month"></select></label>
+            <label><span data-t="tl_end_month"></span><select id="tl-end-month"></select></label>
+          </div>
+          <div class="tl-summary num" id="tl-summary"></div>
+        </div>
         <button class="link-btn" id="btn-save-file"><i data-i="download"></i><span data-t="export_file"></span></button>
         <p class="hint" data-t="stop_hint"></p>
       </section>
@@ -165,6 +194,7 @@
         <p class="hint num" id="estimate"></p>
       </section>
     </div>
+    <footer class="panel-credit" data-t="brand_credit"></footer>
   </aside>
 
   <main id="work">
@@ -179,7 +209,7 @@
       </div>
     </div>
     <footer id="dock">
-      <button id="btn-play" aria-label="Play"></button>
+      <button id="btn-play" aria-label="Putar"></button>
       <div class="time num"><b id="now">0:00.0</b><span id="total">0:00</span></div>
       <div id="strip" tabindex="0" role="slider" data-t-name="timeline" aria-valuemin="0"><div id="cells"></div><div id="elapsed"></div><div id="ghost" hidden><span id="ghost-label" class="num"></span></div><div id="head"></div><div id="names"></div></div>
     </footer>
@@ -207,12 +237,15 @@
 </dialog>
 <dialog id="dlg-keys">
   <div class="dlg-head"><h3 data-t="help"></h3><button class="icon-btn" data-close data-i="x" data-t-title="close"></button></div>
+  <p class="dlg-tagline" data-t="brand_tagline"></p>
   <dl id="keys"></dl>
+  <p class="dlg-credit" data-t="brand_credit"></p>
 </dialog>
 
 <input type="file" id="file-photos" accept="image/*,.heic,.heif" multiple hidden />
 <input type="file" id="file-stop" accept="image/*" multiple hidden />
 <input type="file" id="file-trip" accept=".gpx,.kml,.geojson,.json,application/geo+json,application/json" hidden />
+<input type="file" id="file-timeline" accept=".json,application/json" hidden />
 <input type="file" id="file-music" accept="audio/*" hidden />
 </body>
 </html>

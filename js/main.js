@@ -36,7 +36,7 @@ on('change', ({ what, fit, opened }) => {
   if (opened && P.on) player.exit();
   syncControls();
   $('#trip-name').textContent = s.title.trim() || t('untitled');
-  document.title = `${s.title.trim() || t('untitled')} · TripTrail`;
+  document.title = `${s.title.trim() || t('untitled')} · JejakKu`;
   $('#btn-undo').disabled = !canUndo(); $('#btn-redo').disabled = !canRedo();
   if (M.map) {
     if ((style || shape) && !opened) M.veil();
@@ -63,19 +63,19 @@ async function runExport() {
   const progress = (key, vars, p = 0, eta = null) => {
     status(); box.hidden = false; label.textContent = t(key, vars); bar.style.transform = `scaleX(${p})`;
     left.textContent = eta === null ? '' : t('left', { t: timecode(eta + 999) });
-    document.title = key === 'rendering' ? `${vars.p}% · TripTrail` : document.title;
+    document.title = key === 'rendering' ? `${vars.p}% · JejakKu` : document.title;
   };
   try {
     const out = await exportVideo(progress);
     if (out) showResult(out); else toast(t('export_cancel'));
   } catch (e) { console.error(e); toast(t('export_fail', { e: e?.message || e }), { ms: 7000 }); }
-  box.hidden = true; document.title = `${S.settings.title.trim() || t('untitled')} · TripTrail`;
+  box.hidden = true; document.title = `${S.settings.title.trim() || t('untitled')} · JejakKu`;
 }
 function showResult({ blob, ext, W, H }) {
   const dlg = $('#dlg-done'), video = $('#done-video'), name = `${fileSlug(S.settings.title)}.${ext}`, file = new File([blob], name, { type: blob.type });
   const url = URL.createObjectURL(blob);
   video.src = url; video.play().catch(() => {});
-  $('#done-meta').textContent = `${W}×${H} · ${timecode(P.tl.total)} · ${(blob.size / 1e6).toFixed(1)} MB`;
+  $('#done-meta').textContent = `${W}×${H} · ${timecode(P.tl.total)} · ${(blob.size / 1e6).toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`;
   $('#done-save').onclick = () => downloadBlob(blob, name);
   $('#done-share').hidden = !navigator.canShare?.({ files: [file] });
   $('#done-share').onclick = () => navigator.share({ files: [file], title: S.settings.title }).catch(() => {});

@@ -9,7 +9,7 @@ import { estimateMB, outputSize } from './exporter.js';
 import * as audio from './audio.js';
 import { openPicker } from './color.js';
 
-const ACCENTS = ['#ff5a3c', '#ffb020', '#58c27d', '#37a7d8', '#8d7bf0', '#e8628f', '#f1efe6'];
+const ACCENTS = ['#38bdf8', '#2563eb', '#60a5fa', '#22d3ee', '#34d399', '#a78bfa', '#f59e0b'];
 const CAMS = {
   follow: '<rect x="4" y="3" width="36" height="22" rx="3" opacity=".35"/><path d="M9 20 C18 20 20 8 35 8" stroke-dasharray="2.5 3"/><circle cx="22" cy="14" r="3" fill="currentColor" stroke="none"/>',
   tilt: '<path d="M11 5 H33 L41 24 H3 Z" opacity=".35"/><path d="M11 20 C18 19 20 11 31 9" stroke-dasharray="2.5 3"/><circle cx="21" cy="14.5" r="3" fill="currentColor" stroke="none"/>',
@@ -71,7 +71,7 @@ export function syncControls() {
 export function syncEstimate() {
   const el = $('#estimate'), [w, h] = outputSize();
   $('#pace-now').textContent = P.tl ? timecode(P.tl.total) : '';
-  el.textContent = P.tl ? t('est', { dur: timecode(P.tl.total), w, h, mb: estimateMB(P.tl.total) }) : '';
+  el.textContent = P.tl ? t('est', { dur: timecode(P.tl.total), w, h, mb: estimateMB(P.tl.total).toLocaleString('id-ID') }) : '';
 }
 
 async function audition(id) {

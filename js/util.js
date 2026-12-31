@@ -43,7 +43,7 @@ export function timecode(ms, tenth = false) {
 }
 
 export function fileSlug(name) {
-  return (name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'triptrail';
+  return (name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'jejakku';
 }
 
 // 'demo-journey_2.gpx' → 'Demo journey 2'

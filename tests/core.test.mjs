@@ -3,13 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as geo from '../js/geo.js';
 import * as model from '../js/model.js';
-import { clusterPhotos, readExif } from '../js/importers.js';
+import { TimelineError, buildTimelineStops, clusterPhotos, parseGoogleTimeline, parseTimelineLatLng, readExif } from '../js/importers.js';
 import { toHSV, toHex } from '../js/color.js';
 import { rankPlaces } from '../js/places.js';
 import { labelSides } from '../js/scene.js';
 import { STRINGS, t } from '../js/strings.js';
 import { balanceLines, wrapLines } from '../js/text.js';
 import { fileSlug, timecode, titleFromFile } from '../js/util.js';
+import { migrateLegacySample } from '../js/store.js';
 import { readFileSync, readdirSync } from 'node:fs';
 
 const near = (a, b, eps) => assert.ok(Math.abs(a - b) <= eps, `${a} is not within ${eps} of ${b}`);
@@ -52,7 +53,7 @@ test('trail fractions are monotonic and hit each stop', () => {
 
 test('settings: v1 fields migrate, junk is dropped', () => {
   const s = model.normalizeSettings({ style: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json', pitch: true, quality: 2, accent: 'red;x', pace: 99, aspect: '4:3', title: 'x'.repeat(999), globe: 'yes' });
-  assert.deepEqual([s.style, s.camera, s.fps, s.accent, s.pace, s.aspect, s.title.length, s.globe], ['dark', 'tilt', 60, '#ff5a3c', 2.2, '16:9', 120, false]);
+  assert.deepEqual([s.style, s.camera, s.fps, s.accent, s.pace, s.aspect, s.title.length, s.globe], ['dark', 'tilt', 60, '#38bdf8', 2.2, '16:9', 120, false]);
   assert.equal(model.normalizeSettings({ style: 'javascript:alert(1)' }).style, 'satellite');
   assert.equal(model.toMode('constructor'), null);
 });
@@ -233,8 +234,8 @@ test('search puts places people mean first, and keeps ties in order', () => {
 });
 
 test('wording follows the number', () => {
-  assert.equal(t('cleared', { n: 1 }), 'Removed 1 stop'); assert.equal(t('cleared', { n: 4 }), 'Removed 4 stops');
-  assert.equal(t('photos_built', { n: 1, p: 1 }), 'Built 1 stop from 1 photo');
+  assert.equal(t('cleared', { n: 1 }), 'Menghapus 1 perhentian'); assert.equal(t('cleared', { n: 4 }), 'Menghapus 4 perhentian');
+  assert.equal(t('photos_built', { n: 1, p: 1 }), 'Membuat 1 perhentian dari 1 foto');
 });
 
 test('colours survive the picker both ways', () => {
@@ -247,4 +248,129 @@ test('names keep off the route and off each other', () => {
   assert.equal(labelSides(tl, far, [{ at: [100, 100], near: along(1) }, none])[0], 'left');
   assert.equal(labelSides(tl, far, [{ at: [100, 100], near: along(-1) }, none])[0], 'right');
   assert.deepEqual(labelSides(tl, [[100, 100], [160, 104]]), ['left', 'right']);
+});
+
+test('Google Timeline latLng parser handles degree strings and rejects bad input', () => {
+  assert.deepEqual(parseTimelineLatLng('-6.966667°, 110.416667°'), { lat: -6.966667, lng: 110.416667 });
+  assert.deepEqual(parseTimelineLatLng('  −6.2000° , 106.8167° '), { lat: -6.2, lng: 106.8167 });
+  assert.deepEqual(parseTimelineLatLng({ latLng: '35.6812°, 139.7671°' }), { lat: 35.6812, lng: 139.7671 });
+  assert.equal(parseTimelineLatLng('95°, 10°'), null);
+  assert.equal(parseTimelineLatLng('invalid'), null);
+});
+
+test('Google Timeline parser extracts segments, filters jitter, clusters, and names stops in Indonesian', () => {
+  const sample = JSON.stringify({
+    semanticSegments: [
+      {
+        startTime: '2025-12-20T09:00:00.000+07:00',
+        endTime: '2025-12-20T11:00:00.000+07:00',
+        visit: { topCandidate: { placeLocation: { latLng: '-6.2088°, 106.8456°' } } },
+      },
+      {
+        startTime: '2026-01-01T00:30:00.000+07:00',
+        endTime: '2026-01-01T02:00:00.000+07:00',
+        timelinePath: [
+          { point: '-6.966667°, 110.416667°', time: '2026-01-01T00:30:00.000+07:00' },
+          // ~30m jitter from previous point — should be ignored
+          { point: '-6.96685°, 110.41685°', time: '2026-01-01T00:35:00.000+07:00' },
+          // ~180m move (still within stationary cluster radius)
+          { point: '-6.9682°, 110.4170°', time: '2026-01-01T00:45:00.000+07:00' },
+        ],
+      },
+      {
+        startTime: '2026-01-05T08:00:00.000+07:00',
+        endTime: '2026-01-05T10:00:00.000+07:00',
+        activity: {
+          start: { latLng: '-6.966667°, 110.416667°' },
+          end: { latLng: '-7.7956°, 110.3695°' },
+          distanceMeters: 118500,
+          topCandidate: { type: 'IN_TRAIN' },
+        },
+      },
+      {
+        startTime: '2026-02-10T10:00:00.000+07:00',
+        endTime: '2026-02-10T13:00:00.000+07:00',
+        visit: {
+          topCandidate: {
+            placeName: 'Candi Borobudur',
+            placeLocation: { latLng: '-7.6079°, 110.2038°' },
+          },
+        },
+      },
+    ],
+  });
+
+  const parsed = parseGoogleTimeline(sample);
+  assert.deepEqual(parsed.years, [2026, 2025]);
+
+  const res2026 = buildTimelineStops(parsed, { year: 2026 });
+  assert.equal(res2026.pointsRead, 6);
+  assert.equal(res2026.stopCount, 3);
+  assert.equal(res2026.stops[0].name, 'Januari 2026');
+  assert.equal(res2026.stops[1].name, 'Januari 2026');
+  assert.equal(res2026.stops[1].mode, 'train');
+  assert.equal(res2026.stops[2].name, 'Candi Borobudur');
+  near(res2026.totalKm, 118.5, 0.1);
+
+  const febOnly = buildTimelineStops(parsed, { year: 2026, startMonth: 2, endMonth: 2 });
+  assert.equal(febOnly.stopCount, 1);
+  assert.equal(febOnly.stops[0].name, 'Candi Borobudur');
+});
+
+test('Google Timeline caps dense paths at 60 stops in chronological order', () => {
+  const path = Array.from({ length: 180 }, (_, i) => ({
+    point: `${(-6.2 - i * 0.02).toFixed(5)}°, ${(106.8 + i * 0.03).toFixed(5)}°`,
+    time: new Date(Date.UTC(2026, 2, 1, 0, i * 10)).toISOString(),
+  }));
+  const parsed = parseGoogleTimeline({ semanticSegments: [{ timelinePath: path }] });
+  const res = buildTimelineStops(parsed, { year: 2026 });
+  assert.equal(res.stopCount, 60);
+  near(res.stops[0].lat, -6.2, 1e-4);
+  near(res.stops.at(-1).lat, -6.2 - 179 * 0.02, 1e-4);
+  assert.ok(res.totalKm > 500);
+});
+
+test('Google Timeline throws Indonesian errors on invalid or empty input', () => {
+  assert.throws(() => parseGoogleTimeline('{bad json'), e => e instanceof TimelineError && /tidak valid/i.test(e.message));
+  assert.throws(() => parseGoogleTimeline('{"foo": 1}'), e => e instanceof TimelineError && /semanticSegments/i.test(e.message));
+  assert.throws(() => parseGoogleTimeline('{"semanticSegments": []}'), e => e instanceof TimelineError && /kosong/i.test(e.message));
+  assert.throws(() => parseGoogleTimeline('{"semanticSegments": [{"timelinePath": [{"point": "bad"}]}]}'), e => e instanceof TimelineError && /tidak memiliki titik lokasi/i.test(e.message));
+});
+
+test('legacy English sample trip migrates without touching user-renamed trips', () => {
+  const old = migrateLegacySample({
+    id: 'a',
+    name: 'Mediterranean Spring',
+    settings: { title: 'Mediterranean Spring', subtitle: 'Lisbon to Rome' },
+  });
+  assert.equal(old.changed, true);
+  assert.equal(old.rec.name, 'Musim Semi Mediterania');
+  assert.equal(old.rec.settings.title, 'Musim Semi Mediterania');
+  assert.equal(old.rec.settings.subtitle, 'Lisabon ke Roma');
+
+  const partial = migrateLegacySample({
+    id: 'b',
+    name: 'Musim Semi Mediterania',
+    settings: { title: 'Musim Semi Mediterania', subtitle: 'Lisbon to Rome' },
+  });
+  assert.equal(partial.changed, true);
+  assert.equal(partial.rec.settings.subtitle, 'Lisabon ke Roma');
+
+  const custom = migrateLegacySample({
+    id: 'c',
+    name: 'Liburan Bali',
+    settings: { title: 'Liburan Bali', subtitle: 'Lisbon to Rome' },
+  });
+  assert.equal(custom.changed, false);
+  assert.equal(custom.rec.settings.title, 'Liburan Bali');
+  assert.equal(custom.rec.settings.subtitle, 'Lisbon to Rome');
+
+  const renamedSub = migrateLegacySample({
+    id: 'd',
+    name: 'Mediterranean Spring',
+    settings: { title: 'Mediterranean Spring', subtitle: 'Catatan Pribadi' },
+  });
+  assert.equal(renamedSub.changed, true);
+  assert.equal(renamedSub.rec.settings.title, 'Musim Semi Mediterania');
+  assert.equal(renamedSub.rec.settings.subtitle, 'Catatan Pribadi');
 });
