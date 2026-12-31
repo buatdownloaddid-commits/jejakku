@@ -10,7 +10,7 @@ import { labelSides } from '../js/scene.js';
 import { STRINGS, t } from '../js/strings.js';
 import { balanceLines, wrapLines } from '../js/text.js';
 import { fileSlug, timecode, titleFromFile } from '../js/util.js';
-import { migrateLegacySample } from '../js/store.js';
+import { SAMPLES, migrateLegacySample } from '../js/store.js';
 import { readFileSync, readdirSync } from 'node:fs';
 
 const near = (a, b, eps) => assert.ok(Math.abs(a - b) <= eps, `${a} is not within ${eps} of ${b}`);
@@ -144,6 +144,11 @@ test('countries: inland, harbour and open-sea points', async () => {
   assert.equal(at(139.7671, 35.6812), 'Japan'); assert.equal(at(-30, 40), null); assert.equal(at(-157.8583, 21.3069), 'United States of America');
   const v = c.visited([[-9.1393, 38.7223], [-3.7, 40.4], [2.17, 41.38], [5.37, 43.3]].map(([lng, lat]) => ({ lng, lat })));
   assert.deepEqual(v.map(x => x.name + x.stop), ['Portugal0', 'Spain1', 'France3']);
+  assert.equal(c.isInland(112.6326, -7.9666), true);   // Malang
+  assert.equal(c.isInland(110.8243, -7.5755), true);   // Solo
+  assert.equal(c.isInland(114.3691, -8.2191), false);  // Banyuwangi (coastal)
+  assert.equal(c.isInland(115.2126, -8.6705), false);  // Denpasar (coastal)
+  assert.equal(c.isInland(112.7521, -7.2575), false);  // Surabaya (port)
 });
 
 const { buildTimeline, frameAt, chapterTimes } = await import('../js/timeline.js');
@@ -337,42 +342,97 @@ test('Google Timeline throws Indonesian errors on invalid or empty input', () =>
   assert.throws(() => parseGoogleTimeline('{"semanticSegments": [{"timelinePath": [{"point": "bad"}]}]}'), e => e instanceof TimelineError && /tidak memiliki titik lokasi/i.test(e.message));
 });
 
-test('legacy English sample trip migrates without touching user-renamed trips', () => {
-  const old = migrateLegacySample({
+test('default Indonesian sample and legacy sample migration preserve user trips', () => {
+  const jb = SAMPLES.jawabali();
+  assert.equal(jb.settings.title, 'Jelajah Jawa ke Bali');
+  assert.equal(jb.settings.subtitle, 'Semarang ke Denpasar');
+  assert.equal(jb.settings.style, 'satellite');
+  assert.equal(jb.settings.accent, '#38bdf8');
+  assert.deepEqual(jb.stops.map(s => [s.name.split(',')[0], +s.lat.toFixed(4), +s.lng.toFixed(4)]), [
+    ['Semarang', -6.9667, 110.4167],
+    ['Yogyakarta', -7.7956, 110.3695],
+    ['Solo', -7.5755, 110.8243],
+    ['Surabaya', -7.2575, 112.7521],
+    ['Malang', -7.9666, 112.6326],
+    ['Banyuwangi', -8.2191, 114.3691],
+    ['Denpasar', -8.6705, 115.2126],
+  ]);
+  assert.deepEqual(jb.stops.slice(1).map(s => s.mode), ['train', 'train', 'train', 'car', 'car', 'car']);
+  assert.ok(!('mediterranean' in SAMPLES) && !('alps' in SAMPLES) && !('japan' in SAMPLES) && !('world' in SAMPLES));
+  for (const [key, fn] of Object.entries(SAMPLES)) {
+    const s = fn();
+    assert.ok(!s.stops.slice(1).some(st => st.mode === 'boat'), `sample ${key} should not use boat mode`);
+  }
+
+  const oldEn = migrateLegacySample({
     id: 'a',
     name: 'Mediterranean Spring',
-    settings: { title: 'Mediterranean Spring', subtitle: 'Lisbon to Rome' },
+    settings: { title: 'Mediterranean Spring', subtitle: 'Lisbon to Rome', style: 'dark', accent: '#ff5a3c' },
+    stops: [{ name: 'Lisbon', lat: 38.72, lng: -9.14, mode: 'plane' }],
   });
-  assert.equal(old.changed, true);
-  assert.equal(old.rec.name, 'Musim Semi Mediterania');
-  assert.equal(old.rec.settings.title, 'Musim Semi Mediterania');
-  assert.equal(old.rec.settings.subtitle, 'Lisabon ke Roma');
+  assert.equal(oldEn.changed, true);
+  assert.equal(oldEn.rec.name, 'Jelajah Jawa ke Bali');
+  assert.equal(oldEn.rec.settings.title, 'Jelajah Jawa ke Bali');
+  assert.equal(oldEn.rec.settings.subtitle, 'Semarang ke Denpasar');
+  assert.equal(oldEn.rec.settings.style, 'satellite');
+  assert.equal(oldEn.rec.settings.accent, '#38bdf8');
+  assert.equal(oldEn.rec.stops.length, 7);
 
-  const partial = migrateLegacySample({
+  const oldSixStop = migrateLegacySample({
+    id: 'jb6',
+    name: 'Jelajah Jawa ke Bali',
+    settings: { title: 'Jelajah Jawa ke Bali', subtitle: 'Semarang ke Denpasar', style: 'satellite', accent: '#38bdf8' },
+    stops: [
+      { name: 'Semarang, Jawa Tengah', lat: -6.9667, lng: 110.4167, mode: 'train' },
+      { name: 'Yogyakarta, DI Yogyakarta', lat: -7.7956, lng: 110.3695, mode: 'train' },
+      { name: 'Solo, Jawa Tengah', lat: -7.5755, lng: 110.8243, mode: 'train' },
+      { name: 'Surabaya, Jawa Timur', lat: -7.2575, lng: 112.7521, mode: 'train' },
+      { name: 'Malang, Jawa Timur', lat: -7.9666, lng: 112.6326, mode: 'car' },
+      { name: 'Denpasar, Bali', lat: -8.6705, lng: 115.2126, mode: 'boat' },
+    ],
+  });
+  assert.equal(oldSixStop.changed, true);
+  assert.equal(oldSixStop.rec.stops.length, 7);
+  assert.equal(oldSixStop.rec.stops[5].name, 'Banyuwangi, Jawa Timur');
+  assert.equal(oldSixStop.rec.stops[6].mode, 'car');
+  assert.equal(migrateLegacySample(oldSixStop.rec).changed, false);
+
+  const oldId = migrateLegacySample({
     id: 'b',
     name: 'Musim Semi Mediterania',
-    settings: { title: 'Musim Semi Mediterania', subtitle: 'Lisbon to Rome' },
+    settings: { title: 'Musim Semi Mediterania', subtitle: 'Lisabon ke Roma', accent: '#f2a93b' },
+    stops: [],
   });
-  assert.equal(partial.changed, true);
-  assert.equal(partial.rec.settings.subtitle, 'Lisabon ke Roma');
+  assert.equal(oldId.changed, true);
+  assert.equal(oldId.rec.settings.title, 'Jelajah Jawa ke Bali');
+  assert.equal(oldId.rec.settings.accent, '#38bdf8');
+
+  const oldAlps = migrateLegacySample({
+    id: 'c',
+    name: 'Melintasi Pegunungan Alpen',
+    settings: { title: 'Melintasi Pegunungan Alpen', subtitle: 'Lima jalur, satu mobil' },
+    stops: [],
+  });
+  assert.equal(oldAlps.changed, true);
+  assert.equal(oldAlps.rec.settings.title, 'Jelajah Jawa ke Bali');
 
   const custom = migrateLegacySample({
-    id: 'c',
+    id: 'd',
     name: 'Liburan Bali',
-    settings: { title: 'Liburan Bali', subtitle: 'Lisbon to Rome' },
+    settings: { title: 'Liburan Bali', subtitle: 'Lisbon to Rome', accent: '#f59e0b' },
+    stops: [{ name: 'Ubud', lat: -8.5, lng: 115.26, mode: 'car' }],
   });
   assert.equal(custom.changed, false);
   assert.equal(custom.rec.settings.title, 'Liburan Bali');
-  assert.equal(custom.rec.settings.subtitle, 'Lisbon to Rome');
+  assert.equal(custom.rec.settings.accent, '#f59e0b');
 
-  const renamedSub = migrateLegacySample({
-    id: 'd',
-    name: 'Mediterranean Spring',
-    settings: { title: 'Mediterranean Spring', subtitle: 'Catatan Pribadi' },
+  const withNote = migrateLegacySample({
+    id: 'e',
+    name: 'Musim Semi Mediterania',
+    settings: { title: 'Musim Semi Mediterania', subtitle: 'Lisabon ke Roma' },
+    stops: [{ name: 'Lisabon', lat: 38.72, lng: -9.14, mode: 'plane', note: 'Catatan pribadi' }],
   });
-  assert.equal(renamedSub.changed, true);
-  assert.equal(renamedSub.rec.settings.title, 'Musim Semi Mediterania');
-  assert.equal(renamedSub.rec.settings.subtitle, 'Catatan Pribadi');
+  assert.equal(withNote.changed, false);
 });
 
 test('local asset paths are relative, avoid hardcoded domains/repos, and match exact file casing', async () => {

@@ -3,7 +3,7 @@ import { $, $$, clamp, debounce, esc, sleep, titleFromFile } from './util.js';
 import { flip, glide, leave, unfold } from './motion.js';
 import { S, SAMPLES, change, emit, on, openBlank, openGeoJSON, openSample, openTrip, loadTrip, undo } from './store.js';
 import { MODES, NOTE_MAX, PHOTO_MAX, makeStop, normalizeSettings, parseTrip, sample, toGeoJSON } from './model.js';
-import { countryAt, countryName } from './countries.js';
+import { countryAt, countryName, isInland } from './countries.js';
 import { haversine } from './geo.js';
 import { legsNow } from './routing.js';
 import { distance } from './scene.js';
@@ -138,8 +138,15 @@ function stopMenu(id) {
   ]);
 }
 function modeMenu(id) {
-  const s = find(id);
-  openMenu({ key: 'mode' + id, anchor: () => $(`.stop[data-id="${id}"] [data-act="mode"]`), pick: v => { if (v !== s.mode) change(() => { find(id).mode = v; }); } },
+  const i = S.stops.findIndex(x => x.id === id), s = S.stops[i];
+  openMenu({ key: 'mode' + id, anchor: () => $(`.stop[data-id="${id}"] [data-act="mode"]`), pick: v => {
+    if (v === s.mode) return;
+    change(() => { find(id).mode = v; });
+    if (v === 'boat') {
+      const from = S.stops[i - 1], to = S.stops[i];
+      if ((from && isInland(from.lng, from.lat)) || (to && isInland(to.lng, to.lat))) toast(t('boat_inland_warn'), { ms: 5500 });
+    }
+  } },
     Object.keys(MODES).map(m => ({ value: m, label: t('m_' + m), icon: m, on: m === s.mode })));
 }
 const pickPhotos = id => { photoTarget = id; $('#file-stop').click(); };

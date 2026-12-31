@@ -3,7 +3,7 @@
 export const STRINGS = {
 
   brand_tagline: 'Ubah perjalananmu jadi video peta.',
-  brand_credit: 'Dibuat dari TripTrail oleh Fangyuan025, lisensi MIT.',
+  brand_credit: 'JejakKu dibuat dari TripTrail oleh Fangyuan025, lisensi MIT.',
 
   tab_trip: 'Perjalanan', tab_look: 'Tampilan', tab_video: 'Video',
 
@@ -74,6 +74,7 @@ export const STRINGS = {
   s_stops: 'perhentian', s_countries: 'negara', s_country: 'negara',
   m_plane: 'Pesawat', m_car: 'Mobil', m_train: 'Kereta', m_bus: 'Bus', m_boat: 'Feri', m_bike: 'Sepeda', m_walk: 'Jalan kaki',
   m_camper: 'Campervan', m_motorcycle: 'Motor', m_tuktuk: 'Tuk-tuk',
+  boat_inland_warn: 'Rute kapal sebaiknya dimulai dari pelabuhan atau kota pesisir agar garis rute tidak memutar jauh.',
 
   k_space: 'Putar atau jeda', k_arrows: 'Geser 1 dtk (Shift: 5 dtk)', k_jump: 'Perhentian sebelum / berikut', k_esc: 'Kembali mengedit',
   k_undo: 'Urungkan / ulangi', k_export: 'Ekspor video', k_panel: 'Buka/tutup panel',

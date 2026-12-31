@@ -52,6 +52,26 @@ export function countryAt(lng, lat) {
   return hit || null;
 }
 
+export function isInland(lng, lat, maxCoastKm = 18) {
+  if (!list) return false;
+  const p = [lng, lat];
+  const boxed = list.filter(c => lng > c.box[0] - 1.5 && lng < c.box[2] + 1.5 && lat > c.box[1] - 1 && lat < c.box[3] + 1);
+  if (!boxed.some(c => c.polys.some(poly => pointInRings(p, poly)))) return false;
+  let bd = Infinity;
+  for (const c of boxed) for (const poly of c.polys) {
+    const ring = poly[0];
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const d = haversine(p, a);
+      if (d < bd) bd = d;
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const dm = haversine(p, mid);
+      if (dm < bd) bd = dm;
+    }
+  }
+  return bd > maxCoastKm;
+}
+
 // Visited countries in order of first arrival: [{ id, name, stop, feature }]
 export function visited(stops) {
   const out = [], seen = new Set();

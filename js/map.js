@@ -21,7 +21,7 @@ export const whenReady = () => (ready ? Promise.resolve() : new Promise(r => lat
 
 export function initMap() {
   map = new gl.Map({
-    container: 'map', center: [8, 44], zoom: 3.4,
+    container: 'map', center: [112.9, -7.8], zoom: 5.4,
     // an inline style passed to the constructor can fail to fire `load`, so
     // boot on a trivial one and switch
     style: { version: 8, sources: {}, layers: [] },
@@ -309,7 +309,10 @@ export function fitTrip(instant = false) {
   let cam;
   if (n === 1) cam = { center: [S.stops[0].lng, S.stops[0].lat], zoom: 8 };
   else {
-    const f = fitCoords(legsNow().flatMap(l => l.coords), w, h, { l: p, r: p, t: p, b: p });
+    const pad = w <= 520
+      ? { l: Math.max(34, p * 0.8), r: Math.max(54, p * 1.15), t: Math.max(40, p), b: Math.max(40, p) }
+      : { l: p, r: p, t: p, b: p };
+    const f = fitCoords(legsNow().flatMap(l => l.coords), w, h, pad);
     cam = { center: f.center, zoom: clamp(f.zoom, 0.6, 11) };
   }
   cam = { ...cam, pitch, bearing: 0 };

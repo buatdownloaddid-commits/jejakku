@@ -75,7 +75,6 @@ button:disabled { transition: opacity .2s; }
 .tabs button:hover { color: var(--text-2); }
 .tabs button[aria-selected=true] { color: var(--text); }
 .scroll { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 20px 24px; position: relative; scrollbar-width: thin; scrollbar-color: #24426e transparent; overscroll-behavior: contain; }
-.panel-credit { flex: none; padding: 9px 20px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--sunk); color: var(--text-3); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
 h2.with-value { display: flex; justify-content: space-between; align-items: baseline; }
 h2.with-value output, #volume-now { color: var(--text-3); font-size: 12px; font-weight: 500; }
 section > h2:first-child { margin-top: 20px; }
@@ -450,8 +449,7 @@ kbd { font: 500 12px/1 var(--mono); padding: 5px 8px; background: var(--raised);
   .text-btn { padding: 0 7px; }
   .tabs { padding: 0 12px; gap: 10px; justify-content: space-around; }
   .tabs button { font-size: 13px; white-space: nowrap; }
-  .scroll { padding: 0 16px 20px; }
-  .panel-credit { padding: 8px 16px max(9px, env(safe-area-inset-bottom)); }
+  .scroll { padding: 0 16px max(20px, env(safe-area-inset-bottom)); }
   .starters b, .starters span { overflow-wrap: break-word; }
   .tl-grid { grid-template-columns: 68px minmax(0, 1fr) minmax(0, 1fr); }
   input, textarea, .field input { font-size: 16px; }

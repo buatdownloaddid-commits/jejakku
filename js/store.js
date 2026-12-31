@@ -70,18 +70,46 @@ const later = debounce(save, 500);
 export function scheduleSave() { dirty = true; later(); }
 export function flushSave() { if (dirty) save(); }
 
+const JAVA_BALI_STOPS = () => [
+  P('Semarang, Jawa Tengah', 110.4167, -6.9667, 'train'),
+  P('Yogyakarta, DI Yogyakarta', 110.3695, -7.7956, 'train'),
+  P('Solo, Jawa Tengah', 110.8243, -7.5755, 'train'),
+  P('Surabaya, Jawa Timur', 112.7521, -7.2575, 'train'),
+  P('Malang, Jawa Timur', 112.6326, -7.9666, 'car'),
+  P('Banyuwangi, Jawa Timur', 114.3691, -8.2191, 'car'),
+  P('Denpasar, Bali', 115.2126, -8.6705, 'car'),
+];
+
+const LEGACY_SAMPLES = new Map([
+  ['mediterranean spring', new Set(['', 'lisbon to rome', 'lisabon ke roma'])],
+  ['musim semi mediterania', new Set(['', 'lisbon to rome', 'lisabon ke roma'])],
+  ['japan by rail', new Set(['', 'tokyo to hiroshima', 'tokyo ke hiroshima'])],
+  ['jepang dengan kereta', new Set(['', 'tokyo to hiroshima', 'tokyo ke hiroshima'])],
+  ['across the alps', new Set(['', 'five passes, one car', 'lima jalur, satu mobil'])],
+  ['melintasi pegunungan alpen', new Set(['', 'five passes, one car', 'lima jalur, satu mobil'])],
+  ['around the world', new Set(['', 'always going east', 'selalu ke arah timur'])],
+  ['keliling dunia', new Set(['', 'always going east', 'selalu ke arah timur'])],
+]);
+
 export function migrateLegacySample(rec) {
   if (!rec) return { rec, changed: false };
   const s = rec.settings || {};
-  const oldTitle = (s.title || rec.name || '').trim() === 'Mediterranean Spring';
-  const oldSub = (s.subtitle || '').trim() === 'Lisbon to Rome';
-  const isSample = oldTitle || ((s.title || rec.name || '').trim() === 'Musim Semi Mediterania' && oldSub);
-  if (!isSample) return { rec, changed: false };
-  const settings = { ...s };
-  let changed = false;
-  if (oldTitle) { settings.title = 'Musim Semi Mediterania'; changed = true; }
-  if (oldSub) { settings.subtitle = 'Lisabon ke Roma'; changed = true; }
-  return { rec: changed ? { ...rec, name: settings.title, settings } : rec, changed };
+  const titleKey = (s.title || rec.name || '').trim().toLowerCase();
+  const subKey = (s.subtitle || '').trim().toLowerCase();
+  const allowedSubs = LEGACY_SAMPLES.get(titleKey);
+  const isOldJavaBali =
+    titleKey === 'jelajah jawa ke bali' &&
+    subKey === 'semarang ke denpasar' &&
+    (rec.stops || []).length === 6 &&
+    !rec.stops.some(st => /banyuwangi/i.test(st?.name || '')) &&
+    rec.stops.at(-1)?.mode === 'boat';
+  if (!isOldJavaBali && (!allowedSubs || !allowedSubs.has(subKey))) return { rec, changed: false };
+  const hasUserData = (rec.stops || []).some(st => (st?.note || '').trim() || (st?.date || '').trim() || (st?.photos || []).length);
+  if (hasUserData) return { rec, changed: false };
+  const sample = SAMPLES.jawabali();
+  const settings = { ...s, ...sample.settings };
+  const stops = sample.stops.map(({ id, photos, ...st }) => ({ ...st, photos: [] }));
+  return { rec: { ...rec, name: settings.title, settings, stops }, changed: true };
 }
 
 export async function loadTrip(id, opts) {
@@ -115,18 +143,30 @@ export async function openGeoJSON(text, name = '') {
 /* ---- first run ---- */
 const P = (name, lng, lat, mode, extra) => makeStop({ name, lng, lat, mode, ...extra });
 export const SAMPLES = {
-  mediterranean: () => ({ settings: { title: 'Musim Semi Mediterania', subtitle: 'Lisabon ke Roma', counter: true }, stops: [
-    P('Lisabon', -9.1393, 38.7223, 'plane'), P('Madrid', -3.7038, 40.4168, 'train'), P('Barcelona', 2.1734, 41.3851, 'train'),
-    P('Marseille', 5.3698, 43.2965, 'car'), P('Roma', 12.4964, 41.9028, 'boat')] }),
-  japan: () => ({ settings: { title: 'Jepang dengan Kereta', subtitle: 'Tokyo ke Hiroshima', style: 'paper', accent: '#2563eb', typeface: 'editorial', music: 'drift' }, stops: [
-    P('Tokyo', 139.7671, 35.6812, 'plane'), P('Hakone', 139.0247, 35.2329, 'train'), P('Kyoto', 135.7588, 34.9858, 'train'),
-    P('Osaka', 135.5023, 34.6937, 'train'), P('Hiroshima', 132.4757, 34.3976, 'train')] }),
-  alps: () => ({ settings: { title: 'Melintasi Pegunungan Alpen', subtitle: 'Lima jalur, satu mobil', camera: 'chase', terrain: true, typeface: 'expedition', accent: '#38bdf8', music: 'summit' }, stops: [
-    P('Zürich', 8.5417, 47.3769, 'plane'), P('Lucerne', 8.3093, 47.0502, 'car'), P('Andermatt', 8.5939, 46.6357, 'car'),
-    P('Zermatt', 7.7491, 46.0207, 'train'), P('Danau Como', 9.2572, 45.9870, 'car')] }),
-  world: () => ({ settings: { title: 'Keliling Dunia', subtitle: 'Selalu ke arah timur', globe: true, style: 'midnight', accent: '#38bdf8', counter: true, music: 'night' }, stops: [
-    P('London', -0.1276, 51.5072, 'plane'), P('Istanbul', 28.9784, 41.0082, 'plane'), P('Mumbai', 72.8777, 19.0760, 'plane'), P('Singapura', 103.8198, 1.3521, 'boat'),
-    P('Sydney', 151.2093, -33.8688, 'plane'), P('Honolulu', -157.8583, 21.3069, 'plane'), P('San Francisco', -122.4194, 37.7749, 'plane'), P('New York', -74.006, 40.7128, 'train'), P('London', -0.1276, 51.5072, 'plane')] }),
+  jawabali: () => ({
+    settings: { title: 'Jelajah Jawa ke Bali', subtitle: 'Semarang ke Denpasar', style: 'satellite', accent: '#38bdf8', counter: true },
+    stops: JAVA_BALI_STOPS(),
+  }),
+  sumatera: () => ({
+    settings: { title: 'Lintas Sumatera', subtitle: 'Medan ke Padang', style: 'satellite', accent: '#38bdf8', camera: 'chase', terrain: true, typeface: 'expedition', music: 'summit' },
+    stops: [
+      P('Medan, Sumatera Utara', 98.6722, 3.5952, 'car'),
+      P('Danau Toba, Sumatera Utara', 98.8673, 2.6845, 'car'),
+      P('Bukittinggi, Sumatera Barat', 100.3692, -0.3056, 'car'),
+      P('Padang, Sumatera Barat', 100.3543, -0.9471, 'car'),
+    ],
+  }),
+  nusantara: () => ({
+    settings: { title: 'Dari Barat ke Timur', subtitle: 'Sabang sampai Merauke', style: 'midnight', accent: '#38bdf8', globe: true, counter: true, music: 'night' },
+    stops: [
+      P('Sabang, Aceh', 95.3238, 5.8933, 'plane'),
+      P('Jakarta, DKI Jakarta', 106.8456, -6.2088, 'plane'),
+      P('Denpasar, Bali', 115.2126, -8.6705, 'plane'),
+      P('Labuan Bajo, NTT', 119.8877, -8.4964, 'plane'),
+      P('Jayapura, Papua', 140.7181, -2.5337, 'plane'),
+      P('Merauke, Papua Selatan', 140.4018, -8.4932, 'plane'),
+    ],
+  }),
 };
 export function openSample(name) {
   const { settings, stops } = SAMPLES[name]();
@@ -138,7 +178,7 @@ export const openBlank = () => openTrip({ stops: [], settings: { ...DEFAULTS } }
 export async function boot() {
   let lastId = null, v1 = null;
   try { lastId = localStorage.getItem('triptrail:open'); v1 = localStorage.getItem('triptrail:trip'); } catch { /* storage blocked */ }
-  // Migrate any previously saved default English sample in IndexedDB without touching user-renamed trips.
+  // Migrate any previously saved untouched default sample in IndexedDB without touching user-created or renamed trips.
   const all = await db.allTrips();
   const migratedAll = [];
   for (const r of all) {
@@ -152,10 +192,11 @@ export async function boot() {
   if (v1) {
     try {
       if (await openGeoJSON(v1)) {
-        const { rec, changed } = migrateLegacySample({ name: S.settings.title, settings: S.settings });
+        const { rec, changed } = migrateLegacySample({ name: S.settings.title, settings: S.settings, stops: S.stops });
         if (changed) {
           S.settings = normalizeSettings(rec.settings);
-          emit('change', { what: 'look', fit: false });
+          S.stops = rec.stops.map(raw => normalizeStop(raw)).filter(Boolean);
+          emit('change', { what: 'all', fit: true });
         }
         dirty = false;
         if (await db.putTrip(record())) localStorage.removeItem('triptrail:trip');
@@ -163,6 +204,6 @@ export async function boot() {
       }
     } catch (e) { console.warn('v1 trip unreadable:', e); }
   }
-  openSample('mediterranean');
+  openSample('jawabali');
 }
 if (typeof addEventListener === 'function') addEventListener('pagehide', flushSave);

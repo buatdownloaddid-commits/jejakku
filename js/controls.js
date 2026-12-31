@@ -64,7 +64,7 @@ export function syncControls() {
   $('#volume-row').hidden = s.music === 'none';
   if (document.activeElement !== $('#watermark')) $('#watermark').value = s.watermark;
   const root = document.documentElement.style, n = parseInt(s.accent.slice(1), 16), lum = ((n >> 16) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114) / 255;
-  root.setProperty('--accent', s.accent); root.setProperty('--on-accent', lum > 0.66 ? '#16130f' : '#fff');
+  root.setProperty('--accent', s.accent); root.setProperty('--on-accent', lum > 0.66 ? '#081221' : '#fff');
   document.body.dataset.face = s.typeface;
   syncEstimate();
 }
