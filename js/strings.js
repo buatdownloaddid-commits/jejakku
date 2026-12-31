@@ -103,6 +103,7 @@ export const STRINGS = {
   recap_total: 'Total {d}',
   recap_monthly: 'Ringkasan per bulan',
   recap_no_month: 'Perjalanan',
+  recap_trips: '{n} perjalanan',
 };
 
 export function t(key, vars) {

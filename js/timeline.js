@@ -4,12 +4,27 @@
    the DOM or the map, so previewing, scrubbing and exporting are identical. */
 import { clamp, easeInOut, easeOutCubic, lerp } from './util.js';
 import { ASPECTS } from './model.js';
-import { buildTrail, fitCoords, mercY, sampleTable, shortestDelta, slerpLL, trailPoint } from './geo.js';
+import { buildTrail, fitCoords, haversine, mercY, sampleTable, shortestDelta, slerpLL, trailPoint } from './geo.js';
 
 const RAD = Math.PI / 180;
-const ID_MONTHS_FULL = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+export const RECAP_MONTH_COLORS = [
+  '#FF5C8A', // Jan
+  '#4ADE80', // Feb
+  '#A78BFA', // Mar
+  '#FACC15', // Apr
+  '#38BDF8', // Mei
+  '#F87171', // Jun
+  '#2DD4BF', // Jul
+  '#E879F9', // Agu
+  '#A3E635', // Sep
+  '#818CF8', // Okt
+  '#FB923C', // Nov
+  '#22D3EE', // Des
+];
+export const RECAP_MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+export const RECAP_MONTH_FULL = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const MONTH_MAP = {
-  januari: 1, januari_: 1, jan: 1, january: 1,
+  januari: 1, jan: 1, january: 1,
   februari: 2, feb: 2, february: 2,
   maret: 3, mar: 3, march: 3,
   april: 4, apr: 4,
@@ -34,7 +49,7 @@ export function parseStopMonth(stop) {
     if (iso) {
       const year = Number(iso[1]), month = Number(iso[2]);
       if (month >= 1 && month <= 12) {
-        return { key: `${year}-${String(month).padStart(2, '0')}`, year, month, label: `${ID_MONTHS_FULL[month - 1]} ${year}` };
+        return { key: `${year}-${String(month).padStart(2, '0')}`, year, month, label: `${RECAP_MONTH_FULL[month - 1]} ${year}` };
       }
     }
     // Named month (Indonesian or English), optional year
@@ -44,7 +59,7 @@ export function parseStopMonth(stop) {
       if (month) {
         const year = named[2] ? Number(named[2]) : null;
         const key = year ? `${year}-${String(month).padStart(2, '0')}` : `m-${String(month).padStart(2, '0')}`;
-        const label = year ? `${ID_MONTHS_FULL[month - 1]} ${year}` : ID_MONTHS_FULL[month - 1];
+        const label = year ? `${RECAP_MONTH_FULL[month - 1]} ${year}` : RECAP_MONTH_FULL[month - 1];
         return { key, year, month, label };
       }
     }
@@ -54,7 +69,6 @@ export function parseStopMonth(stop) {
 
 function buildMonthlyBuckets(stops, legs, fallbackLabel = 'Perjalanan') {
   const raw = stops.map(s => parseStopMonth(s));
-  // Fill missing stop months from the nearest previous (then next) dated stop
   for (let i = 1; i < raw.length; i++) if (!raw[i] && raw[i - 1]) raw[i] = raw[i - 1];
   for (let i = raw.length - 2; i >= 0; i--) if (!raw[i] && raw[i + 1]) raw[i] = raw[i + 1];
   const fallback = { key: 'all', year: null, month: null, label: fallbackLabel };
@@ -75,7 +89,6 @@ function buildMonthlyBuckets(stops, legs, fallbackLabel = 'Perjalanan') {
   const legMonth = [];
   const monthKmBefore = [];
   for (let i = 0; i < legs.length; i++) {
-    // Attribute each leg's distance to its destination stop's month (falling back to origin)
     const idx = stopMonth[i + 1] ?? stopMonth[i] ?? 0;
     legMonth.push(idx);
     monthKmBefore.push(months[idx].km);
@@ -83,6 +96,350 @@ function buildMonthlyBuckets(stops, legs, fallbackLabel = 'Perjalanan') {
     months[idx].legCount += 1;
   }
   return { months, stopMonth, legMonth, monthKmBefore };
+}
+
+// Rekap Bulanan: fixed full-network framing with slow continuous zoom-out (1.12x → 1.0x),
+// fixed 12-month Jan–Des palette, uniform distance progression, min 1s per active month,
+// and 2.5s closing scene holding the final frame for 1s.
+function buildRecapTimeline({ stops, legs, settings, visited = [] }) {
+  const [w, h] = ASPECTS[settings.aspect];
+  const trail = buildTrail(legs);
+  const pad = { l: w * 0.12, r: w * 0.12, t: h * 0.12, b: h * 0.12 };
+  const all = fitCoords(trail.coords, w, h, pad);
+  const endZoom = clamp(all.zoom, 0.8, 11.5);
+  const startZoom = endZoom + Math.log2(1.12);
+  const overview = { center: all.center, zoom: endZoom, pitch: 0, bearing: 0, elevation: 0 };
+  const opening = { ...overview, zoom: startZoom };
+  const closing = { ...overview, zoom: endZoom };
+
+  // Resolve calendar month (0..11) and year per stop
+  const parsed = stops.map(s => parseStopMonth(s));
+  for (let i = 1; i < parsed.length; i++) if (!parsed[i] && parsed[i - 1]) parsed[i] = parsed[i - 1];
+  for (let i = parsed.length - 2; i >= 0; i--) if (!parsed[i] && parsed[i + 1]) parsed[i] = parsed[i + 1];
+
+  const yearCounts = new Map();
+  for (const p of parsed) if (p?.year) yearCounts.set(p.year, (yearCounts.get(p.year) || 0) + 1);
+  let detectedYear = null, bestCount = 0;
+  for (const [y, c] of yearCounts) if (c > bestCount) { bestCount = c; detectedYear = y; }
+  if (!detectedYear) {
+    const titleYear = String(settings.title || '').match(/\b((?:19|20)\d{2})\b/);
+    if (titleYear) detectedYear = Number(titleYear[1]);
+  }
+
+  // Always build 12 calendar month buckets (Jan..Des)
+  const recapMonths = Array.from({ length: 12 }, (_, idx) => ({
+    index: idx,
+    month: idx + 1,
+    abbr: RECAP_MONTH_ABBR[idx],
+    name: RECAP_MONTH_FULL[idx],
+    label: detectedYear ? `${RECAP_MONTH_FULL[idx]} ${detectedYear}` : RECAP_MONTH_FULL[idx],
+    color: RECAP_MONTH_COLORS[idx],
+    km: 0,
+    tripCount: 0,
+    legs: [],
+    startMs: 0,
+    endMs: 0,
+    cumKmBefore: 0,
+  }));
+
+  const stopCal = parsed.map(p => (p?.month ? p.month - 1 : 0));
+  const before = [0];
+  legs.forEach((leg, i) => {
+    before.push(before[before.length - 1] + leg.km);
+    const mIdx = stopCal[i + 1] ?? stopCal[i] ?? 0;
+    const m = recapMonths[mIdx];
+    const startDist = m.km;
+    const endDist = startDist + leg.km;
+    m.km = endDist;
+    m.tripCount += 1;
+    const tlLeg = trail.legs[i];
+    const rawCoords = leg.coords || [];
+    const coords = [];
+    const segLen = [];
+    if (rawCoords.length) {
+      let acc = 0;
+      let prevLng = rawCoords[0][0];
+      for (let k = 0; k < rawCoords.length; k++) {
+        const lng = k === 0 ? prevLng : prevLng + shortestDelta(prevLng, rawCoords[k][0]);
+        const pt = [lng, rawCoords[k][1]];
+        if (k > 0) acc += haversine(coords[k - 1], pt);
+        coords.push(pt);
+        segLen.push(acc);
+        prevLng = lng;
+      }
+    }
+    m.legs.push({
+      legIndex: i,
+      coords,
+      f0: tlLeg?.f0 ?? 0,
+      f1: tlLeg?.f1 ?? 1,
+      km: leg.km,
+      startDist,
+      endDist,
+      segLen,
+    });
+  });
+
+  // Cumulative km before each calendar month
+  let running = 0;
+  for (const m of recapMonths) {
+    m.cumKmBefore = running;
+    running += m.km;
+  }
+
+  // Time allocation: exact duration (10..300s), closing = last 2.5s (capped safely for very short clips).
+  const targetSec = Number.isFinite(settings.duration) ? clamp(Math.round(settings.duration), 10, 300) : 45;
+  const totalMs = targetSec * 1000;
+  const closingMs = Math.min(2500, totalMs * 0.25);
+  const activeMs = Math.max(1000, totalMs - closingMs);
+
+  const activeIndices = [];
+  let firstActive = -1, lastActive = -1;
+  for (let i = 0; i < 12; i++) {
+    if (recapMonths[i].km > 0 || recapMonths[i].tripCount > 0) {
+      activeIndices.push(i);
+      if (firstActive < 0) firstActive = i;
+      lastActive = i;
+    }
+  }
+  if (!activeIndices.length) {
+    activeIndices.push(0);
+    firstActive = 0;
+    lastActive = 0;
+  }
+
+  // Empty months are skipped quickly (tiny sweep for empty months inside the active span so the bar fills cleanly)
+  const emptyCount = 12 - activeIndices.length;
+  const maxEmptyBudget = Math.min(emptyCount * 45, activeMs * 0.05);
+  const perEmptyMs = emptyCount > 0 ? maxEmptyBudget / emptyCount : 0;
+  const drawBudget = activeMs - perEmptyMs * emptyCount;
+
+  const totalKm = Math.max(0.0001, before[before.length - 1]);
+  const durs = new Array(12).fill(perEmptyMs);
+  const minActiveFloor = 1000;
+  if (activeIndices.length * minActiveFloor >= drawBudget) {
+    // Tight budget (e.g. 12 months in 10s): preserve minimum floor evenly weighted by distance
+    const base = drawBudget * 0.5 / activeIndices.length;
+    const rem = drawBudget * 0.5;
+    for (const i of activeIndices) durs[i] = base + rem * (recapMonths[i].km / totalKm);
+  } else {
+    const surplus = drawBudget - activeIndices.length * minActiveFloor;
+    for (const i of activeIndices) durs[i] = minActiveFloor + surplus * (recapMonths[i].km / totalKm);
+  }
+
+  let cur = 0;
+  for (let i = 0; i < 12; i++) {
+    recapMonths[i].startMs = cur;
+    recapMonths[i].endMs = i === 11 ? activeMs : cur + durs[i];
+    cur = recapMonths[i].endMs;
+  }
+
+  // Compatible segs/places/captions/reachedAt for scrubber & utilities
+  const segs = [];
+  const captions = [];
+  const places = [];
+  const reachedAt = new Array(stops.length).fill(0);
+  for (let i = 0; i < 12; i++) {
+    const m = recapMonths[i];
+    if (m.endMs - m.startMs > 0.1) {
+      segs.push({ type: 'travel', start: m.startMs, end: m.endMs, monthIndex: i, leg: m.legs[0]?.legIndex ?? 0 });
+    }
+    for (const l of m.legs) {
+      const mSpan = m.endMs - m.startMs;
+      const mKm = Math.max(0.0001, m.km);
+      const lStart = m.startMs + (l.startDist / mKm) * mSpan;
+      const lEnd = m.startMs + (l.endDist / mKm) * mSpan;
+      reachedAt[l.legIndex + 1] = lEnd;
+      captions.push({ leg: l.legIndex, start: lStart, end: lEnd });
+      places.push({ stop: l.legIndex, start: lStart, end: lEnd });
+    }
+  }
+  if (!places.length) places.push({ stop: 0, start: 0, end: activeMs });
+  else places.push({ stop: stops.length - 1, start: activeMs - 10, end: activeMs });
+  segs.push({ type: 'end', start: activeMs, end: totalMs });
+
+  const periodLabel = firstActive === lastActive
+    ? (detectedYear ? `${RECAP_MONTH_FULL[firstActive]} ${detectedYear}` : RECAP_MONTH_FULL[firstActive])
+    : (detectedYear ? `${RECAP_MONTH_FULL[firstActive]} - ${RECAP_MONTH_FULL[lastActive]} ${detectedYear}` : `${RECAP_MONTH_FULL[firstActive]} - ${RECAP_MONTH_FULL[lastActive]}`);
+
+  const monthsSummary = recapMonths
+    .filter(m => m.km > 0)
+    .map(m => ({ key: `${detectedYear || 'y'}-${String(m.month).padStart(2, '0')}`, year: detectedYear, month: m.month, label: m.label, km: m.km, legCount: m.tripCount }));
+
+  return {
+    total: totalMs,
+    closingMs,
+    activeMs,
+    segs,
+    captions,
+    places,
+    reachedAt,
+    trail,
+    legs,
+    stops,
+    overview,
+    opening,
+    closing,
+    wraps: false,
+    cruise: [],
+    globe: false,
+    size: [w, h],
+    km: before,
+    countries: visited.map(c => ({ ...c, at: reachedAt[c.stop] })),
+    stats: true,
+    titled: false,
+    videoStyle: 'recap',
+    months: monthsSummary,
+    recapMonths,
+    recapCam: { center: all.center, startZoom, endZoom },
+    recapYear: detectedYear,
+    recapPeriod: periodLabel,
+    recapFirstActive: firstActive,
+    recapLastActive: lastActive,
+  };
+}
+
+// Interpolate along a leg's polyline coordinates at fraction u (0..1) by arc distance.
+function sliceLegCoords(leg, u) {
+  const pts = leg.coords;
+  if (!pts || pts.length < 2 || u <= 0) return { coords: [], head: pts?.[0] || null };
+  if (u >= 1) return { coords: pts, head: pts[pts.length - 1] };
+  const segLen = leg.segLen;
+  const total = segLen && segLen.length === pts.length ? segLen[segLen.length - 1] : 0;
+  if (!total) {
+    const idx = Math.max(1, Math.min(pts.length - 1, Math.floor(u * (pts.length - 1))));
+    return { coords: pts.slice(0, idx + 1), head: pts[idx] };
+  }
+  const target = u * total;
+  let lo = 0, hi = segLen.length - 2;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (segLen[mid + 1] < target) lo = mid + 1; else hi = mid;
+  }
+  const span = Math.max(1e-9, segLen[lo + 1] - segLen[lo]);
+  const f = clamp((target - segLen[lo]) / span, 0, 1);
+  const a = pts[lo], b = pts[lo + 1];
+  const head = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  const out = pts.slice(0, lo + 1);
+  out.push(head);
+  return { coords: out, head };
+}
+
+function recapFrameAt(tl, ms) {
+  const t = clamp(ms, 0, tl.total);
+  const camK = clamp(t / tl.total, 0, 1);
+  const cam = {
+    center: tl.recapCam.center,
+    zoom: lerp(tl.recapCam.startZoom, tl.recapCam.endZoom, camK),
+    pitch: 0,
+    bearing: 0,
+    elevation: 0,
+  };
+  const closingStart = tl.activeMs;
+  const isClosing = t >= closingStart;
+  const closingProgress = isClosing ? clamp((t - closingStart) / Math.max(1, tl.closingMs), 0, 1) : 0;
+  const closingFadeOut = isClosing ? clamp(1 - (t - closingStart) / 420, 0, 1) : 1;
+  const closingFadeIn = isClosing ? clamp((t - closingStart) / 420, 0, 1) : 0;
+
+  // Determine current calendar month index
+  let mIdx = 0;
+  if (isClosing) {
+    mIdx = tl.recapLastActive;
+  } else {
+    for (let i = 0; i < 12; i++) {
+      if (t < tl.recapMonths[i].endMs) { mIdx = i; break; }
+      mIdx = i;
+    }
+  }
+
+  const stripProgress = new Array(12).fill(0);
+  const drawnSegments = [];
+  let headPoint = null;
+  let activeMonthKm = 0;
+  let cumulativeKm = 0;
+  let reveal = 0;
+
+  for (let i = 0; i < 12; i++) {
+    const m = tl.recapMonths[i];
+    if (isClosing || t >= m.endMs) {
+      stripProgress[i] = 1;
+      for (const l of m.legs) {
+        drawnSegments.push({ monthIndex: i, color: m.color, coords: l.coords, active: false });
+        if (l.coords?.length) headPoint = l.coords[l.coords.length - 1];
+        reveal = Math.max(reveal, l.f1);
+      }
+      cumulativeKm += m.km;
+      if (i === mIdx) activeMonthKm = m.km;
+    } else if (i === mIdx) {
+      const mSpan = Math.max(0.001, m.endMs - m.startMs);
+      const uMonth = clamp((t - m.startMs) / mSpan, 0, 1);
+      stripProgress[i] = uMonth;
+      if (m.km > 0) {
+        const targetDist = m.km * uMonth;
+        activeMonthKm = targetDist;
+        cumulativeKm += targetDist;
+        for (const l of m.legs) {
+          if (targetDist >= l.endDist) {
+            drawnSegments.push({ monthIndex: i, color: m.color, coords: l.coords, active: true });
+            if (l.coords?.length) headPoint = l.coords[l.coords.length - 1];
+            reveal = Math.max(reveal, l.f1);
+          } else if (targetDist > l.startDist) {
+            const uLeg = clamp((targetDist - l.startDist) / Math.max(1e-6, l.km), 0, 1);
+            const sliced = sliceLegCoords(l, uLeg);
+            if (sliced.coords.length >= 2) drawnSegments.push({ monthIndex: i, color: m.color, coords: sliced.coords, active: true });
+            if (sliced.head) headPoint = sliced.head;
+            reveal = Math.max(reveal, lerp(l.f0, l.f1, uLeg));
+          }
+        }
+      }
+    }
+  }
+
+  // Fallback head point when month 0 just started
+  if (!headPoint && tl.stops?.length) headPoint = [tl.stops[0].lng, tl.stops[0].lat];
+  if (isClosing) {
+    cumulativeKm = tl.km[tl.km.length - 1] || 0;
+    reveal = 1;
+  }
+
+  const m = tl.recapMonths[mIdx];
+  let reached = 1;
+  while (reached < tl.reachedAt.length && t >= tl.reachedAt[reached]) reached++;
+
+  return {
+    t,
+    seg: isClosing ? 'end' : 'travel',
+    cam,
+    reached,
+    pop: () => 1,
+    reveal,
+    km: cumulativeKm,
+    vehicle: null,
+    pulse: null,
+    title: null,
+    note: null,
+    photos: null,
+    stats: isClosing ? { a: closingFadeIn, k: 1 } : null,
+    credit: 0,
+    lit: [],
+    month: { index: mIdx, key: `${tl.recapYear || 'y'}-${String(m.month).padStart(2, '0')}`, label: m.label, km: activeMonthKm, totalKm: m.km, cumulative: cumulativeKm },
+    recap: {
+      monthIndex: mIdx,
+      monthLabel: m.label,
+      monthColor: m.color,
+      monthKm: activeMonthKm,
+      cumulativeKm,
+      tripCount: tl.legs.length,
+      periodLabel: tl.recapPeriod,
+      stripProgress,
+      isClosing,
+      closingProgress,
+      closingFadeOut,
+      closingFadeIn,
+      headPoint,
+      drawnSegments,
+    },
+  };
 }
 
 // Zooming and panning together: the centre advances with the scale, not the
@@ -110,6 +467,7 @@ const readMs = (stop, p) => {
 };
 
 export function buildTimeline({ stops, legs, settings, visited = [], elev = [] }) {
+  if (settings.videoStyle === 'recap') return buildRecapTimeline({ stops, legs, settings, visited, elev });
   const [w, h] = ASPECTS[settings.aspect], { camera, globe } = settings;
   // long itineraries move along, so a ten-leg trip is not three times the film
   const p = settings.pace / clamp(Math.sqrt(6 / legs.length), 0.6, 1);
@@ -199,7 +557,7 @@ export function buildTimeline({ stops, legs, settings, visited = [], elev = [] }
   });
 
   add('pullback', moveMs(prev, closing, 1300, p, 3400), { a: prev, b: closing });
-  add('end', settings.stats || settings.videoStyle === 'recap' ? clamp(4300 / Math.sqrt(p), 3600, 5200) : 1300, {});
+  add('end', settings.stats ? clamp(4300 / Math.sqrt(p), 3600, 5200) : 1300, {});
 
   // Scale all segments proportionally so total runtime matches target duration exactly (including intro & closing cards).
   const targetSec = Number.isFinite(settings.duration) ? clamp(Math.round(settings.duration), 10, 300) : 45;
@@ -252,6 +610,7 @@ const push = (cam, dz) => ({ ...cam, zoom: cam.zoom + dz });
 const spin = (cam, deg) => ({ ...cam, center: [cam.center[0] + deg, cam.center[1]] });
 
 export function frameAt(tl, ms) {
+  if (tl.videoStyle === 'recap') return recapFrameAt(tl, ms);
   const t = clamp(ms, 0, tl.total - 0.01);
   const seg = tl.segs.find(s => t < s.end) || tl.segs[tl.segs.length - 1];
   const lt = clamp((t - seg.start) / (seg.end - seg.start), 0, 1);
@@ -286,7 +645,7 @@ export function frameAt(tl, ms) {
   else if (seg.type === 'note') f.note = { stop: seg.stop, a: fade(t, seg.start, seg.end, 300, 300) };
   else if (seg.type === 'end') {
     f.cam = tl.globe ? spin(tl.closing, (tl.wraps ? -80 : 30) * lt * lt) : push(tl.closing, 0.06 * lt * lt);
-    if (tl.stats || tl.videoStyle === 'recap') f.stats = { a: clamp((t - seg.start) / 420, 0, 1), k: clamp((t - seg.start) / 1500, 0, 1) };
+    if (tl.stats) f.stats = { a: clamp((t - seg.start) / 420, 0, 1), k: clamp((t - seg.start) / 1500, 0, 1) };
   }
   // map data credit, held over the closing shot
   if (seg.type === 'pullback' || seg.type === 'end') f.credit = clamp((t - tl.segs[tl.segs.length - 2].start) / 500, 0, 1);

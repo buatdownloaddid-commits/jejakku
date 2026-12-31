@@ -151,7 +151,7 @@ test('countries: inland, harbour and open-sea points', async () => {
   assert.equal(c.isInland(112.7521, -7.2575), false);  // Surabaya (port)
 });
 
-const { buildTimeline, frameAt, chapterTimes, parseStopMonth } = await import('../js/timeline.js');
+const { buildTimeline, frameAt, chapterTimes, parseStopMonth, RECAP_MONTH_COLORS } = await import('../js/timeline.js');
 const demo = over => {
   const st = [['Lisbon', -9.14, 38.72], ['Madrid', -3.7, 40.42], ['Tokyo', 139.77, 35.68], ['LA', -118.24, 34.05]].map(([name, lng, lat], i) => model.makeStop({ name, lng, lat, mode: i > 1 ? 'plane' : 'car' }));
   st[1].note = 'A note'; st[2].photos = [{}, {}, {}];
@@ -529,5 +529,79 @@ test('parseStopMonth extracts Indonesian, English, and ISO months', () => {
   assert.deepEqual(parseStopMonth({ name: 'Bali', date: '12 Mei' }), { key: 'm-05', year: null, month: 5, label: 'Mei' });
   assert.equal(parseStopMonth({ name: 'Jakarta', date: '' }), null);
 });
+
+test('Rekap Bulanan follows exact 12-month colors, anti-dizzy zoom-out, closing scene, and accumulation rules', () => {
+  assert.deepEqual(RECAP_MONTH_COLORS, [
+    '#FF5C8A', '#4ADE80', '#A78BFA', '#FACC15',
+    '#38BDF8', '#F87171', '#2DD4BF', '#E879F9',
+    '#A3E635', '#818CF8', '#FB923C', '#22D3EE',
+  ]);
+
+  const st = [
+    model.makeStop({ name: 'Januari 2026', lng: 110.4167, lat: -6.9667, date: '2 Jan 2026', mode: 'motorcycle' }),
+    model.makeStop({ name: 'Januari 2026', lng: 110.8243, lat: -7.5755, date: '10 Jan 2026', mode: 'motorcycle' }),
+    model.makeStop({ name: 'Maret 2026', lng: 112.7521, lat: -7.2575, date: '15 Mar 2026', mode: 'motorcycle' }),
+    model.makeStop({ name: 'Desember 2026', lng: 115.2126, lat: -8.6705, date: '20 Des 2026', mode: 'motorcycle' }),
+  ];
+  const legs = st.slice(1).map((to, i) => {
+    const c = geo.greatCircle([st[i].lng, st[i].lat], [to.lng, to.lat]);
+    return { coords: c, km: geo.pathKm(c), mode: 'motorcycle' };
+  });
+
+  const tl = buildTimeline({ stops: st, legs, settings: model.normalizeSettings({ title: 'Perjalanan Saya 2026', duration: 30, aspect: '9:16', videoStyle: 'recap' }) });
+  assert.equal(tl.recapMonths.length, 12);
+  assert.deepEqual(tl.recapMonths.map(m => m.abbr), ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des']);
+  assert.equal(tl.closingMs, 2500);
+  near(tl.total, 30000, 0.5);
+  assert.equal(tl.recapPeriod, 'Januari - Desember 2026');
+
+  // Every active month with data gets at least 1000ms
+  for (const idx of [0, 2, 11]) {
+    assert.ok(tl.recapMonths[idx].endMs - tl.recapMonths[idx].startMs >= 1000, `month ${idx} < 1s`);
+  }
+  // Empty months are skipped quickly (<= 45ms each)
+  for (const idx of [1, 3, 4, 5, 6, 7, 8, 9, 10]) {
+    assert.ok(tl.recapMonths[idx].endMs - tl.recapMonths[idx].startMs <= 46, `empty month ${idx} too slow`);
+  }
+
+  // Anti-dizzy camera: fixed center, pitch=0, bearing=0, continuous monotonic zoom-out 1.12x -> 1.00x
+  const fStart = frameAt(tl, 0);
+  const fMid = frameAt(tl, tl.total * 0.5);
+  const fEnd = frameAt(tl, tl.total);
+  near(fStart.cam.zoom - fEnd.cam.zoom, Math.log2(1.12), 1e-6);
+  assert.equal(fStart.cam.pitch, 0);
+  assert.equal(fStart.cam.bearing, 0);
+  assert.deepEqual(fStart.cam.center, fMid.cam.center);
+  assert.deepEqual(fMid.cam.center, fEnd.cam.center);
+  let prevZoom = fStart.cam.zoom;
+  for (let ms = 250; ms <= tl.total; ms += 250) {
+    const z = frameAt(tl, ms).cam.zoom;
+    assert.ok(z <= prevZoom + 1e-9, `camera zoomed in at ${ms}ms`);
+    prevZoom = z;
+  }
+
+  // +km resets to 0 at start of a new active month, while previous month routes remain drawn
+  const fMarStart = frameAt(tl, tl.recapMonths[2].startMs + 1);
+  assert.equal(fMarStart.recap.monthIndex, 2);
+  assert.equal(fMarStart.recap.monthColor, '#A78BFA');
+  assert.ok(fMarStart.recap.monthKm < 5, `expected +km near 0 at March start, got ${fMarStart.recap.monthKm}`);
+  assert.ok(fMarStart.recap.drawnSegments.some(s => s.monthIndex === 0 && s.color === '#FF5C8A'), 'January route must stay visible');
+
+  // Closing frame (final 2.5s, final 1s steady): all 12 bars full, +km & motorcycle faded out
+  assert.equal(fEnd.recap.isClosing, true);
+  assert.equal(fEnd.recap.closingFadeOut, 0);
+  assert.equal(fEnd.recap.closingFadeIn, 1);
+  assert.equal(fEnd.recap.tripCount, 3);
+  assert.deepEqual(fEnd.recap.stripProgress, new Array(12).fill(1));
+  assert.equal(fEnd.recap.drawnSegments.length, 3);
+  near(fEnd.recap.cumulativeKm, tl.km.at(-1), 1e-6);
+
+  // Also verify 1s-before-end is fully settled (closing faded out/in complete)
+  const fHold = frameAt(tl, tl.total - 1000);
+  assert.equal(fHold.recap.isClosing, true);
+  assert.equal(fHold.recap.closingFadeOut, 0);
+  assert.equal(fHold.recap.closingFadeIn, 1);
+});
+
 
 

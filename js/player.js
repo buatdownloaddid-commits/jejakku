@@ -72,7 +72,11 @@ function space(lng) {
 /* ---- one frame ---- */
 export function pose(t) {
   const f = frameAt(P.tl, t);
-  M.setCam(f.cam); M.setReveal(f.reveal); M.setLit(f.lit);
+  M.setCam(f.cam);
+  if (S.settings.videoStyle !== 'recap') {
+    M.setReveal(f.reveal);
+    M.setLit(f.lit);
+  }
   return f;
 }
 export function overlay(ctx, f, W, H) {
@@ -104,7 +108,7 @@ async function prepare(status) {
   await Promise.all([
     traceAll((a, b) => status?.('prep_routes', { a, b })),
     loadCountries(), loadFonts(), measureGround(),
-    preloadIcons([...new Set(S.stops.map(s => s.mode))], ['#ffffff', '#1d2730', '#211d18']),
+    preloadIcons([...new Set([...S.stops.map(s => s.mode), 'motorcycle'])], ['#ffffff', '#1d2730', '#211d18']),
   ]);
   P.busy = false;
   if (token !== gen) return false;
@@ -112,6 +116,11 @@ async function prepare(status) {
   return !!P.tl;
 }
 function load() {
+  if (S.settings.videoStyle === 'recap') {
+    M.guard([]);
+    sides = P.tl.stops.map(() => 'right');
+    return;
+  }
   M.setTrail(P.tl.trail.coords); M.refreshCountries(); M.setReveal(0, true);
   M.setCam(P.tl.overview); const wide = P.tl.stops.map(s => M.project(s.lng, s.lat));
   // which way the route runs on screen while each stop is in view
@@ -150,7 +159,7 @@ export function refresh(cut) {
   const was = P.tl.total;
   if (!plan()) return exit();
   P.t = clamp(P.t * P.tl.total / was, 0, P.tl.total);
-  if (cut) { layout(); load(); } else M.guard(labelBoxes(P.tl, sides, S.settings));
+  if (cut) { M.setMode(true); layout(); load(); } else if (S.settings.videoStyle !== 'recap') M.guard(labelBoxes(P.tl, sides, S.settings));
   if (P.playing && Math.abs(P.tl.total - was) > 1 && track) return void rebuild();        // the music has to fit the new length
   paint(); emit('player');
 }

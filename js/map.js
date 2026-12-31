@@ -16,8 +16,10 @@ export const EXAGGERATION = 1.35;
 const TRAIL = ['trail-glow', 'trail-casing', 'trail-core'];
 const EDIT = ['plan-casing', 'plan'];
 let filming = false, trailData = EMPTY, wantStyle = null, ready = false, hiddenByStyle = new Set();
+let savedImagery = null, savedSymbols = null;
 const later = [];
 export const whenReady = () => (ready ? Promise.resolve() : new Promise(r => later.push(r)));
+const isRecapFilm = () => filming && S.settings.videoStyle === 'recap';
 
 export function initMap() {
   map = new gl.Map({
@@ -56,6 +58,7 @@ function onStyle() {
   if (!wantStyle) return;
   try { addLayers(); } catch { map.once('styledata', onStyle); return; }
   hiddenByStyle = new Set(map.getStyle().layers.filter(l => l.layout?.visibility === 'none').map(l => l.id));
+  savedImagery = null; savedSymbols = null;
   ready = true;
   applyLook();
   refreshTrip();
@@ -125,8 +128,92 @@ export function tint() {
   if (!DARK_STYLES.has(S.settings.style)) map.setPaintProperty('country-fill', 'fill-color', S.settings.accent, { validate: false });
 }
 
+function applyImageryTone() {
+  if (!map.getLayer('imagery')) return;
+  if (!savedImagery) {
+    savedImagery = {
+      sat: map.getPaintProperty('imagery', 'raster-saturation') ?? 0.06,
+      con: map.getPaintProperty('imagery', 'raster-contrast') ?? 0.04,
+      bmin: map.getPaintProperty('imagery', 'raster-brightness-min') ?? 0,
+      bmax: map.getPaintProperty('imagery', 'raster-brightness-max') ?? 1,
+    };
+  }
+  if (isRecapFilm()) {
+    map.setPaintProperty('imagery', 'raster-saturation', -0.86);
+    map.setPaintProperty('imagery', 'raster-contrast', 0.22);
+    map.setPaintProperty('imagery', 'raster-brightness-min', 0);
+    map.setPaintProperty('imagery', 'raster-brightness-max', 0.36);
+  } else {
+    map.setPaintProperty('imagery', 'raster-saturation', savedImagery.sat);
+    map.setPaintProperty('imagery', 'raster-contrast', savedImagery.con);
+    map.setPaintProperty('imagery', 'raster-brightness-min', savedImagery.bmin);
+    map.setPaintProperty('imagery', 'raster-brightness-max', savedImagery.bmax);
+  }
+}
+
+function isCityLayer(l) {
+  if (l.type !== 'symbol' || l.id === 'guard') return false;
+  if (l.id === 'name-city') return true;
+  const id = l.id.toLowerCase();
+  return /city|capital/.test(id) && !/town|village|suburb|country|state|sea|ocean|water|road|airport|poi/.test(id);
+}
+
+function applySymbolLook() {
+  if (!ready) return;
+  const layers = map.getStyle().layers.filter(l => l.type === 'symbol' && l.id !== 'guard');
+  if (!savedSymbols) {
+    savedSymbols = new Map();
+    for (const l of layers) {
+      savedSymbols.set(l.id, {
+        visibility: hiddenByStyle.has(l.id) ? 'none' : 'visible',
+        textTransform: map.getLayoutProperty(l.id, 'text-transform'),
+        textLetterSpacing: map.getLayoutProperty(l.id, 'text-letter-spacing'),
+        textSize: map.getLayoutProperty(l.id, 'text-size'),
+        textPadding: map.getLayoutProperty(l.id, 'text-padding'),
+        textAllowOverlap: map.getLayoutProperty(l.id, 'text-allow-overlap'),
+        textColor: map.getPaintProperty(l.id, 'text-color'),
+        textHaloColor: map.getPaintProperty(l.id, 'text-halo-color'),
+        textHaloWidth: map.getPaintProperty(l.id, 'text-halo-width'),
+        textOpacity: map.getPaintProperty(l.id, 'text-opacity'),
+      });
+    }
+  }
+  const recap = isRecapFilm();
+  for (const l of layers) {
+    const orig = savedSymbols.get(l.id);
+    if (!orig) continue;
+    if (recap) {
+      const show = S.settings.mapLabels && isCityLayer(l);
+      map.setLayoutProperty(l.id, 'visibility', show ? 'visible' : 'none');
+      if (show) {
+        map.setLayoutProperty(l.id, 'text-transform', 'uppercase');
+        map.setLayoutProperty(l.id, 'text-letter-spacing', 0.08);
+        map.setLayoutProperty(l.id, 'text-size', 10.5);
+        map.setLayoutProperty(l.id, 'text-padding', 58);
+        map.setLayoutProperty(l.id, 'text-allow-overlap', false);
+        map.setPaintProperty(l.id, 'text-color', 'rgba(255,255,255,0.68)');
+        map.setPaintProperty(l.id, 'text-halo-color', 'rgba(4,8,16,0.88)');
+        map.setPaintProperty(l.id, 'text-halo-width', 1.2);
+        map.setPaintProperty(l.id, 'text-opacity', 1);
+      }
+    } else {
+      map.setLayoutProperty(l.id, 'visibility', S.settings.mapLabels && orig.visibility !== 'none' ? 'visible' : 'none');
+      map.setLayoutProperty(l.id, 'text-transform', orig.textTransform ?? 'none');
+      map.setLayoutProperty(l.id, 'text-letter-spacing', orig.textLetterSpacing ?? 0);
+      if (orig.textSize !== undefined) map.setLayoutProperty(l.id, 'text-size', orig.textSize);
+      map.setLayoutProperty(l.id, 'text-padding', orig.textPadding ?? 2);
+      map.setLayoutProperty(l.id, 'text-allow-overlap', orig.textAllowOverlap ?? false);
+      if (orig.textColor !== undefined) map.setPaintProperty(l.id, 'text-color', orig.textColor);
+      if (orig.textHaloColor !== undefined) map.setPaintProperty(l.id, 'text-halo-color', orig.textHaloColor);
+      if (orig.textHaloWidth !== undefined) map.setPaintProperty(l.id, 'text-halo-width', orig.textHaloWidth);
+      if (orig.textOpacity !== undefined) map.setPaintProperty(l.id, 'text-opacity', orig.textOpacity);
+    }
+  }
+}
+
 // Basemap names that repeat one of our stops would double up with our labels.
 function muteDuplicates() {
+  if (isRecapFilm()) return;
   const names = [...new Set(S.stops.flatMap(s => [s.name, s.name.split(',')[0].trim()]))];
   const show = (filming && !S.settings.labels) || !names.length ? 1
     : ['case', ['any', ...['name', 'name:en', 'name_en', 'name:latin', 'name:zh'].map(k => ['in', ['coalesce', ['get', k], ''], ['literal', names]])], 0, 1];
@@ -140,11 +227,19 @@ function muteDuplicates() {
 // edit mode shows the plan and draggable pins; filming shows only the trail
 export function setMode(film) {
   filming = film;
+  const recap = isRecapFilm();
   const vis = (id, on) => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
   EDIT.forEach(id => vis(id, !film));
-  TRAIL.forEach(id => vis(id, film && (id !== 'trail-glow' || S.settings.glow)));
+  TRAIL.forEach(id => vis(id, film && !recap && (id !== 'trail-glow' || S.settings.glow)));
+  if (map.getLayer('country-fill')) vis('country-fill', !recap && S.settings.countries);
+  if (map.getLayer('country-line')) vis('country-line', !recap && S.settings.countries);
+  if (map.getLayer('border-state')) vis('border-state', !recap && !hiddenByStyle.has('border-state'));
   document.body.classList.toggle('filming', film);
-  if (ready) muteDuplicates();
+  if (ready) {
+    applyImageryTone();
+    applySymbolLook();
+    muteDuplicates();
+  }
   if (!film) { boxKey = ''; lightAll(); }
 }
 
@@ -361,6 +456,7 @@ export function setDetail(r = 1) {
   map.removeLayer('imagery'); map.removeSource('imagery');
   map.addSource('imagery', imagery(clamp(Math.round(256 / ratio), 128, 256)));
   map.addLayer(def, next); evenImagery();
+  applyImageryTone();
 }
 
 /* ---- film time ----

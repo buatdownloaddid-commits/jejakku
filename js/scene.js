@@ -54,42 +54,41 @@ export function drawScene(ctx, tl, f, env) {
   // Minimal style: map and route line only, no text or card overlays.
   if (vstyle === 'minimal') return;
 
+  // Rekap Bulanan: exact cardless night-satellite yearly recap style.
+  if (vstyle === 'recap' && f.recap) {
+    drawRecapScene(ctx, tl, f, env, face);
+    return;
+  }
+
   ctx.save();
   ctx.imageSmoothingQuality = 'high';
   ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
 
   // the frame's own chrome fades while a full-screen card is up
   const card = Math.max(f.title?.a || 0, f.stats?.a || 0);
-  drawPins(ctx, tl, f, env, face, 1 - card * 0.85, vstyle === 'recap');
+  drawPins(ctx, tl, f, env, face, 1 - card * 0.85, false);
   if (f.pulse) drawPulse(ctx, f, env, tl);
   if (f.vehicle) drawVehicle(ctx, f.vehicle, env);
 
   if (f.photos) drawPhotos(ctx, tl, f.photos, env, face, m, tall);
 
-  if (vstyle === 'recap') {
-    if (f.month && card < 0.98) drawRecapHeader(ctx, tl, f, env, face, m, 1 - Math.max(card, (f.photos?.a || 0) * 0.85));
-    if (f.note) drawNote(ctx, tl.stops[f.note.stop], f.note.a, env, face, m);
-    if (f.title) drawTitle(ctx, f.title, env, face, m, title);
-    if (f.stats) drawRecapStats(ctx, tl, f.stats, env, face, m, title, tall);
-  } else {
-    // a soft floor under the captions, so they read on any basemap
-    const foot = Math.max(f.caption?.a || 0, f.place?.a || 0);
-    if (foot > 0.01) {
-      const h = H * (tall ? 0.24 : 0.34), g = ctx.createLinearGradient(0, H - h, 0, H);
-      g.addColorStop(0, T.veil(0)); g.addColorStop(1, T.veil(0.62 * foot));
-      ctx.fillStyle = g; ctx.fillRect(0, H - h, W, h);
-      ctx.save(); ctx.translate(m + 150 * s, H - m - 14 * s); ctx.scale(1, 0.3);
-      const r = 330 * s, spot = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
-      spot.addColorStop(0, T.veil(0.66 * foot)); spot.addColorStop(0.5, T.veil(0.5 * foot)); spot.addColorStop(1, T.veil(0));
-      ctx.fillStyle = spot; ctx.fillRect(-r, -r, r * 2, r * 2); ctx.restore();
-    }
-    if (settings.counter && tl.legs.length) drawCounter(ctx, f, env, face, m, 1 - Math.max(card, f.photos?.a || 0));
-    if (f.caption) drawCaption(ctx, tl, f.caption, env, face, m);
-    if (f.place) drawPlace(ctx, tl, f.place, env, face, m, title, !!(f.photos || f.note));
-    if (f.note) drawNote(ctx, tl.stops[f.note.stop], f.note.a, env, face, m);
-    if (f.title) drawTitle(ctx, f.title, env, face, m, title);
-    if (f.stats) drawStats(ctx, tl, f.stats, env, face, m, title, tall);
+  // a soft floor under the captions, so they read on any basemap
+  const foot = Math.max(f.caption?.a || 0, f.place?.a || 0);
+  if (foot > 0.01) {
+    const h = H * (tall ? 0.24 : 0.34), g = ctx.createLinearGradient(0, H - h, 0, H);
+    g.addColorStop(0, T.veil(0)); g.addColorStop(1, T.veil(0.62 * foot));
+    ctx.fillStyle = g; ctx.fillRect(0, H - h, W, h);
+    ctx.save(); ctx.translate(m + 150 * s, H - m - 14 * s); ctx.scale(1, 0.3);
+    const r = 330 * s, spot = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+    spot.addColorStop(0, T.veil(0.66 * foot)); spot.addColorStop(0.5, T.veil(0.5 * foot)); spot.addColorStop(1, T.veil(0));
+    ctx.fillStyle = spot; ctx.fillRect(-r, -r, r * 2, r * 2); ctx.restore();
   }
+  if (settings.counter && tl.legs.length) drawCounter(ctx, f, env, face, m, 1 - Math.max(card, f.photos?.a || 0));
+  if (f.caption) drawCaption(ctx, tl, f.caption, env, face, m);
+  if (f.place) drawPlace(ctx, tl, f.place, env, face, m, title, !!(f.photos || f.note));
+  if (f.note) drawNote(ctx, tl.stops[f.note.stop], f.note.a, env, face, m);
+  if (f.title) drawTitle(ctx, f.title, env, face, m, title);
+  if (f.stats) drawStats(ctx, tl, f.stats, env, face, m, title, tall);
 
   if (settings.watermark.trim()) {
     ctx.font = face.text(13.5 * s, 600); ctx.textAlign = 'right';
@@ -423,201 +422,244 @@ function drawStats(ctx, tl, st, env, face, m, title, tall) {
   ctx.restore();
 }
 
-/* ---- Rekap Bulanan: top month/distance card + closing yearly summary ---- */
-function drawRecapHeader(ctx, tl, f, env, face, m, alpha) {
-  if (alpha < 0.02 || !f.month) return;
-  const { W, s, settings } = env;
-  const monthLabel = f.month.label;
-  const dm = distance(f.month.km, settings.units);
-  const dt = distance(f.month.cumulative, settings.units);
-  const monthKmText = `${dm.n} ${dm.u}`;
-  const totalText = t('recap_total', { d: `${dt.n} ${dt.u}` });
-
+/* ---- Rekap Bulanan: exact cardless night-satellite yearly recap ---- */
+function drawRecapRoutes(ctx, segments, env) {
+  const { s } = env;
+  const lineW = 2.0 * s;     // ~4px at 1080×1920 (s = 2)
+  const glowW = 5.4 * s;
   ctx.save();
-  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
 
-  ctx.font = face.text(14 * s, 600);
-  const wLabel = ctx.measureText(monthLabel).width;
-  ctx.font = face.display(34 * s * face.scale, 700);
-  const wKm = ctx.measureText(monthKmText).width;
-  ctx.font = face.text(12.5 * s, 500);
-  const wTotal = ctx.measureText(totalText).width;
+  for (const seg of segments) {
+    const pts = seg.coords;
+    if (!pts || pts.length < 2) continue;
+    const projected = [];
+    let lastX = -1e9, lastY = -1e9;
+    for (let i = 0; i < pts.length; i++) {
+      const [x, y] = env.project(pts[i][0], pts[i][1]);
+      if (i === 0 || i === pts.length - 1 || Math.abs(x - lastX) + Math.abs(y - lastY) > 0.65) {
+        projected.push([x, y]);
+        lastX = x;
+        lastY = y;
+      }
+    }
+    if (projected.length < 2) continue;
 
-  const padX = 20 * s, padY = 12 * s;
-  const boxW = Math.min(W - m * 1.4, Math.max(196 * s, Math.max(wLabel, wKm, wTotal) + padX * 2));
-  const boxH = 88 * s;
-  const bx = (W - boxW) / 2;
-  const by = m * 0.72;
+    ctx.beginPath();
+    ctx.moveTo(projected[0][0], projected[0][1]);
+    for (let i = 1; i < projected.length; i++) ctx.lineTo(projected[i][0], projected[i][1]);
 
-  shadow(ctx, 'rgba(0, 0, 0, 0.5)', 22 * s, 6 * s);
-  rounded(ctx, bx, by, boxW, boxH, 16 * s);
-  ctx.fillStyle = 'rgba(8, 16, 28, 0.78)';
-  ctx.fill();
-  noShadow(ctx);
+    // Subtle same-color glow
+    ctx.strokeStyle = hexA(seg.color, seg.active ? 0.28 : 0.18);
+    ctx.lineWidth = glowW;
+    shadow(ctx, hexA(seg.color, 0.55), 5 * s, 0);
+    ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(157, 184, 221, 0.28)';
-  ctx.lineWidth = Math.max(1, 1.1 * s);
-  ctx.stroke();
-
-  // Accent bar along the top edge of the card
-  const barW = Math.min(boxW - 36 * s, 52 * s);
-  rounded(ctx, W / 2 - barW / 2, by + 1 * s, barW, 2.5 * s, 2 * s);
-  ctx.fillStyle = settings.accent;
-  ctx.fill();
-
-  ctx.textAlign = 'center';
-  // Month & year
-  ctx.font = face.text(14 * s, 600);
-  ctx.fillStyle = '#c9dcfa';
-  shadow(ctx, 'rgba(0, 0, 0, 0.45)', 6 * s, 1 * s);
-  ctx.fillText(ellipsize(ctx, monthLabel, boxW - padX * 1.4), W / 2, by + padY + 13 * s);
-
-  // Animated monthly distance
-  ctx.font = face.display(34 * s * face.scale, 700);
-  ctx.letterSpacing = '-0.02em';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(monthKmText, W / 2, by + padY + 47 * s);
-  ctx.letterSpacing = '0px';
-
-  // Smaller cumulative total
-  ctx.font = face.text(12.5 * s, 600);
-  ctx.fillStyle = settings.accent;
-  ctx.fillText(totalText, W / 2, by + padY + 67 * s);
-  noShadow(ctx);
+    // Crisp 4px core in exact month color
+    noShadow(ctx);
+    ctx.strokeStyle = seg.color;
+    ctx.globalAlpha = seg.active ? 1 : 0.9;
+    ctx.lineWidth = lineW;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
   ctx.restore();
 }
 
-function drawRecapStats(ctx, tl, st, env, face, m, title, tall) {
-  const { W, H, s, settings } = env;
-  const k = easeOutCubic(st.k);
-  const total = tl.km[tl.km.length - 1] || 0;
-  const dTotal = distance(total * k, settings.units);
-  const places = new Set(tl.stops.map(x => `${x.lng.toFixed(2)},${x.lat.toFixed(2)}`)).size;
-  const months = (tl.months || []).filter(x => x.km > 0 || tl.months.length === 1).slice(0, 12);
-  const maxMonthKm = Math.max(1, ...months.map(x => x.km));
+function drawRecapHead(ctx, headPoint, color, alpha, env) {
+  if (!headPoint || alpha < 0.01) return;
+  const { W, H, s } = env;
+  const [hx, hy] = env.project(headPoint[0], headPoint[1]);
+  if (hx < -80 * s || hx > W + 80 * s || hy < -80 * s || hy > H + 80 * s) return;
 
   ctx.save();
-  ctx.globalAlpha = st.a;
+  ctx.globalAlpha = alpha;
 
-  // Translucent dark navy scrim so the yearly recap reads crisply over satellite imagery
-  const scrim = ctx.createLinearGradient(0, 0, 0, H);
-  scrim.addColorStop(0, 'rgba(6, 14, 26, 0.72)');
-  scrim.addColorStop(0.5, 'rgba(6, 14, 26, 0.82)');
-  scrim.addColorStop(1, 'rgba(6, 14, 26, 0.92)');
-  ctx.fillStyle = scrim;
-  ctx.fillRect(0, 0, W, H);
-
-  ctx.textAlign = 'center';
-  const cx = W / 2;
-  const contentW = Math.min(W - m * 2, tall ? 460 * s : 720 * s);
-
-  // Title at top
-  const tripTitle = title(settings.title.trim() || t('untitled'));
-  let titleFs = (tall ? 26 : 30) * s * face.scale;
-  ctx.font = face.display(titleFs, 700);
-  const titleLines = balanceLines(ctx, tripTitle, contentW, 2);
-  const titleTop = tall ? H * 0.14 : H * 0.12;
-  ctx.fillStyle = '#f2f7ff';
-  shadow(ctx, 'rgba(0, 0, 0, 0.55)', 14 * s, 2 * s);
-  titleLines.forEach((l, i) => ctx.fillText(l, cx, titleTop + i * titleFs * 1.1));
-  noShadow(ctx);
-
-  // Centered big yearly distance
-  const numY = titleTop + titleLines.length * titleFs * 1.1 + (tall ? 78 : 66) * s;
-  let bigFs = (tall ? 66 : 74) * s * face.scale;
-  const unitFs = 22 * s;
-  const gapU = 8 * s;
-  const measureCombo = fs => {
-    ctx.font = face.display(fs, 700);
-    ctx.letterSpacing = '-0.02em';
-    const wN = ctx.measureText(distance(total, settings.units).n).width;
-    ctx.letterSpacing = '0px';
-    ctx.font = face.text(unitFs, 600);
-    const wU = ctx.measureText(dTotal.u).width;
-    return wN + gapU + wU;
-  };
-  while (measureCombo(bigFs) > contentW && bigFs > 30 * s) bigFs *= 0.93;
-  ctx.font = face.display(bigFs, 700);
-  ctx.letterSpacing = '-0.02em';
-  const curW = ctx.measureText(dTotal.n).width;
-  ctx.letterSpacing = '0px';
-  ctx.font = face.text(unitFs, 600);
-  const unitW = ctx.measureText(dTotal.u).width;
-  const startNumX = cx - (curW + gapU + unitW) / 2;
-
-  shadow(ctx, 'rgba(0, 0, 0, 0.55)', 18 * s, 3 * s);
-  ctx.textAlign = 'left';
-  ctx.font = face.display(bigFs, 700);
-  ctx.letterSpacing = '-0.02em';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(dTotal.n, startNumX, numY);
-  ctx.letterSpacing = '0px';
-  ctx.font = face.text(unitFs, 600);
-  ctx.fillStyle = settings.accent;
-  ctx.fillText(dTotal.u, startNumX + curW + gapU, numY - 4 * s);
-  noShadow(ctx);
-
-  // Stop count subtitle under total distance
-  ctx.textAlign = 'center';
-  ctx.font = face.text(15 * s, 600);
-  ctx.fillStyle = '#c9dcfa';
-  ctx.fillText(`${Math.round(places * k)} ${t('s_stops')}`, cx, numY + 28 * s);
-
-  // Subtle accent divider
-  const divY = numY + 48 * s;
-  ctx.fillStyle = settings.accent;
-  rounded(ctx, cx - 26 * s * k, divY, 52 * s * k, 3 * s, 2 * s);
+  // Glowing white dot right on the route head with active month color halo
+  const haloR = 14 * s;
+  const halo = ctx.createRadialGradient(hx, hy, 1 * s, hx, hy, haloR);
+  halo.addColorStop(0, hexA(color, 0.9));
+  halo.addColorStop(0.45, hexA(color, 0.35));
+  halo.addColorStop(1, hexA(color, 0));
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(hx, hy, haloR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Compact monthly distance summary list
-  if (months.length) {
-    const listTop = divY + 30 * s;
-    ctx.font = face.text(12.5 * s, 600);
-    ctx.fillStyle = '#9db8dd';
-    ctx.fillText(t('recap_monthly').toUpperCase(), cx, listTop);
+  ctx.beginPath();
+  ctx.arc(hx, hy, 3.6 * s, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  shadow(ctx, color, 6 * s, 0);
+  ctx.fill();
+  noShadow(ctx);
 
-    const gridTop = listTop + 18 * s;
-    const cols = tall ? (months.length > 6 ? 2 : 1) : (months.length > 6 ? 3 : 2);
-    const rows = Math.ceil(months.length / cols);
-    const gapX = 12 * s, gapY = 9 * s;
-    const cellW = (contentW - gapX * (cols - 1)) / cols;
-    const maxListH = Math.max(80 * s, H - gridTop - m * 1.15);
-    const cellH = Math.min(40 * s, (maxListH - gapY * (rows - 1)) / rows);
-    const startX = cx - contentW / 2;
+  // Upright dark circular motorcycle badge (~56px diameter at 1080×1920 → r = 14*s)
+  const r = 14 * s;
+  const cx = clamp(hx, r + 8 * s, W - r - 8 * s);
+  const cy = clamp(hy - 22 * s, r + 8 * s, H - r - 8 * s);
 
-    months.forEach((mo, idx) => {
-      const col = idx % cols, row = Math.floor(idx / cols);
-      const x = startX + col * (cellW + gapX);
-      const y = gridTop + row * (cellH + gapY);
-      const md = distance(mo.km, settings.units);
-      const labelShort = mo.label.replace(/\s+\d{4}$/, '');
+  shadow(ctx, 'rgba(0, 0, 0, 0.65)', 10 * s, 3 * s);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(8, 13, 24, 0.95)';
+  ctx.fill();
+  noShadow(ctx);
 
-      rounded(ctx, x, y, cellW, cellH, 9 * s);
-      ctx.fillStyle = 'rgba(19, 41, 75, 0.72)';
+  ctx.lineWidth = 2.2 * s;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+
+  // Always upright motorcycle icon, constant size regardless of zoom
+  icon(ctx, 'motorcycle', '#ffffff', cx, cy + 0.5 * s, 17 * s);
+  ctx.restore();
+}
+
+function drawRecapScene(ctx, tl, f, env, face) {
+  const { W, H, s, settings } = env;
+  const r = f.recap;
+  const months = tl.recapMonths || [];
+
+  ctx.save();
+  ctx.imageSmoothingQuality = 'high';
+  ctx.textBaseline = 'alphabetic';
+
+  // Subtle dark navy wash so bright greens never leak through
+  ctx.fillStyle = 'rgba(3, 8, 18, 0.16)';
+  ctx.fillRect(0, 0, W, H);
+
+  // 1. Multicolor monthly route network
+  drawRecapRoutes(ctx, r.drawnSegments, env);
+
+  // 2. Glowing white dot & upright motorcycle badge (fades out during closing 2.5s)
+  drawRecapHead(ctx, r.headPoint, r.monthColor, r.closingFadeOut, env);
+
+  // 3. Dark gradients at top and bottom edges (no cards, no boxes, no panels)
+  const topGrad = ctx.createLinearGradient(0, 0, 0, H * 0.34);
+  topGrad.addColorStop(0, 'rgba(4, 8, 16, 0.90)');
+  topGrad.addColorStop(0.55, 'rgba(4, 8, 16, 0.56)');
+  topGrad.addColorStop(1, 'rgba(4, 8, 16, 0)');
+  ctx.fillStyle = topGrad;
+  ctx.fillRect(0, 0, W, H * 0.34);
+
+  const botGrad = ctx.createLinearGradient(0, H * 0.72, 0, H);
+  botGrad.addColorStop(0, 'rgba(4, 8, 16, 0)');
+  botGrad.addColorStop(0.5, 'rgba(4, 8, 16, 0.48)');
+  botGrad.addColorStop(1, 'rgba(4, 8, 16, 0.88)');
+  ctx.fillStyle = botGrad;
+  ctx.fillRect(0, H * 0.72, W, H * 0.28);
+
+  // 4. Top centered overlay (top to bottom)
+  const cx = W / 2;
+  const dTotal = distance(r.cumulativeKm, settings.units);
+  const totalText = `${dTotal.n} ${dTotal.u}`;
+  const tripTitle = settings.title.trim() || t('untitled');
+
+  ctx.textAlign = 'center';
+
+  // (1) Total cumulative km — very large, bold white
+  let bigFs = 54 * s * face.scale;
+  ctx.font = face.display(bigFs, 700);
+  ctx.letterSpacing = '-0.025em';
+  const maxTextW = W - 40 * s;
+  while (ctx.measureText(totalText).width > maxTextW && bigFs > 26 * s) {
+    bigFs *= 0.94;
+    ctx.font = face.display(bigFs, 700);
+  }
+  const yTotal = 86 * s;
+  shadow(ctx, 'rgba(0, 0, 0, 0.65)', 14 * s, 2 * s);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(totalText, cx, yTotal);
+  ctx.letterSpacing = '0px';
+
+  // (2) & (3) Active playback: Month+Year (month color) + Trip title (white)
+  //           Closing 2.5s:    Trip count (white) + Period label (white)
+  const yLine2 = yTotal + 30 * s;
+  const yLine3 = yLine2 + 21 * s;
+  if (r.closingFadeOut > 0.01) {
+    ctx.globalAlpha = r.closingFadeOut;
+    ctx.font = face.text(20 * s, 700);
+    ctx.fillStyle = r.monthColor;
+    shadow(ctx, 'rgba(0, 0, 0, 0.7)', 10 * s, 1 * s);
+    ctx.fillText(ellipsize(ctx, r.monthLabel, maxTextW), cx, yLine2);
+
+    ctx.font = face.text(13 * s, 500);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    shadow(ctx, 'rgba(0, 0, 0, 0.7)', 8 * s, 1 * s);
+    ctx.fillText(ellipsize(ctx, tripTitle, maxTextW), cx, yLine3);
+    ctx.globalAlpha = 1;
+  }
+  if (r.closingFadeIn > 0.01) {
+    ctx.globalAlpha = r.closingFadeIn;
+    ctx.font = face.text(19 * s, 700);
+    ctx.fillStyle = '#ffffff';
+    shadow(ctx, 'rgba(0, 0, 0, 0.7)', 10 * s, 1 * s);
+    ctx.fillText(t('recap_trips', { n: r.tripCount.toLocaleString('id-ID') }), cx, yLine2);
+
+    ctx.font = face.text(13.5 * s, 500);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.84)';
+    shadow(ctx, 'rgba(0, 0, 0, 0.7)', 8 * s, 1 * s);
+    ctx.fillText(ellipsize(ctx, r.periodLabel, maxTextW), cx, yLine3);
+    ctx.globalAlpha = 1;
+  }
+  noShadow(ctx);
+
+  // (4) Month strip: Jan Feb Mar Apr Mei Jun Jul Agu Sep Okt Nov Des
+  const stripPadX = 22 * s;
+  const stripW = W - stripPadX * 2;
+  const colW = stripW / 12;
+  const yAbbr = yLine3 + 30 * s;
+  const yBar = yAbbr + 6 * s;
+  const barH = 3 * s;
+
+  for (let i = 0; i < 12; i++) {
+    const mo = months[i];
+    if (!mo) continue;
+    const xCenter = stripPadX + colW * (i + 0.5);
+    const prog = r.stripProgress[i] || 0;
+    const isActive = !r.isClosing && i === r.monthIndex;
+    const isPast = r.isClosing || i < r.monthIndex;
+
+    ctx.font = face.text(10.5 * s, isActive ? 700 : 600);
+    ctx.fillStyle = isActive ? '#ffffff' : isPast ? 'rgba(255, 255, 255, 0.70)' : 'rgba(255, 255, 255, 0.35)';
+    shadow(ctx, 'rgba(0, 0, 0, 0.65)', 5 * s, 1 * s);
+    ctx.fillText(mo.abbr, xCenter, yAbbr);
+    noShadow(ctx);
+
+    // Thick colored bar underneath ONLY for months that have arrived
+    if (prog > 0.001) {
+      const fullBarW = Math.max(8 * s, colW - 6 * s);
+      const bx = xCenter - fullBarW / 2;
+      rounded(ctx, bx, yBar, fullBarW * clamp(prog, 0, 1), barH, barH / 2);
+      ctx.fillStyle = mo.color;
       ctx.fill();
-      ctx.strokeStyle = 'rgba(157, 184, 221, 0.16)';
-      ctx.lineWidth = Math.max(0.75, 0.85 * s);
-      ctx.stroke();
+    }
+  }
 
-      // Subtle proportional progress bar along bottom of cell
-      const ratio = clamp((mo.km / maxMonthKm) * k, 0, 1);
-      if (ratio > 0.01) {
-        rounded(ctx, x + 2 * s, y + cellH - 4 * s, (cellW - 4 * s) * ratio, 2.5 * s, 1.5 * s);
-        ctx.fillStyle = settings.accent;
-        ctx.fill();
-      }
+  // 5. Bottom centered overlay: "+142 km" in active month color (fades out during closing 2.5s)
+  if (r.closingFadeOut > 0.01) {
+    const dm = distance(r.monthKm, settings.units);
+    const deltaText = `+${dm.n} ${dm.u}`;
+    ctx.globalAlpha = r.closingFadeOut;
+    ctx.font = face.display(38 * s * face.scale, 700);
+    ctx.letterSpacing = '-0.02em';
+    ctx.fillStyle = r.monthColor;
+    shadow(ctx, 'rgba(0, 0, 0, 0.78)', 14 * s, 2 * s);
+    ctx.fillText(deltaText, cx, H - 56 * s);
+    ctx.letterSpacing = '0px';
+    noShadow(ctx);
+    ctx.globalAlpha = 1;
+  }
 
-      const textY = y + cellH * 0.56;
-      ctx.font = face.text(12 * s, 600);
-      ctx.fillStyle = '#f2f7ff';
-      ctx.textAlign = 'left';
-      ctx.fillText(ellipsize(ctx, labelShort, cellW * 0.54), x + 10 * s, textY);
-
-      ctx.font = face.text(12 * s, 600);
-      ctx.fillStyle = '#9db8dd';
-      ctx.textAlign = 'right';
-      ctx.fillText(`${md.n} ${md.u}`, x + cellW - 10 * s, textY);
-    });
+  // Optional user handle watermark
+  if (settings.watermark.trim()) {
+    ctx.font = face.text(12 * s, 600);
+    ctx.textAlign = 'center';
+    ctx.globalAlpha = 0.65;
+    ctx.fillStyle = '#ffffff';
+    shadow(ctx, 'rgba(0, 0, 0, 0.6)', 6 * s, 1 * s);
+    ctx.fillText(settings.watermark.trim(), cx, H - 18 * s);
+    noShadow(ctx);
   }
   ctx.restore();
 }
